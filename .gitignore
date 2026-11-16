@@ -1,0 +1,15 @@
+node_modules
+.next
+.env*.local
+next-env.d.ts
+public/models
+*.tsbuildinfo
+public/vendor
+certs
+.env*
+.qodo
+*.dump
+*.sql.gz
+backups
+!.env.example
+.vercel

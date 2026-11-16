@@ -1,0 +1,363 @@
+// Suite de tests Red Castle : fonctionnement, contrôle d'accès, injections, sessions, limites, charge.
+//   npm test                         → contre http://localhost:3000
+//   BASE=https://… npm test          → contre une autre adresse
+//   npm test -- --load               → ajoute le test de charge
+// La suite crée ses propres comptes (test.*) et ses propres commandes, puis supprime tout ce qu'elle a créé.
+// À lancer de préférence hors service : les commandes de test apparaissent quelques secondes à l'écran.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import bcrypt from "bcryptjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const env = Object.fromEntries(readFileSync(join(root, ".env.local"), "utf8").split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()]));
+const BASE = (process.env.BASE || "http://localhost:3000").replace(/\/$/, "");
+const host = new URL(BASE).hostname;
+const local = host === "localhost" || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+if (BASE.startsWith("https") && local) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // certificat local auto-signé uniquement
+if (!local && !process.argv.includes("--yes")) {
+  console.error(`La suite crée et supprime des comptes « test.* » dans la base configurée. Adresse non locale (${host}) : ajoutez --yes pour confirmer.`);
+  process.exit(2);
+}
+const LOAD = process.argv.includes("--load");
+
+const db = new pg.Client({ connectionString: env.DATABASE_URL });
+await db.connect();
+const sql = async (q, p = []) => (await db.query(q, p)).rows;
+
+let pass = 0;
+const failures = [];
+let section = "";
+const group = (name) => { section = name; console.log(`\n── ${name}`); };
+const ok = (cond, label, detail = "") => {
+  if (cond) { pass++; console.log(`  ✔ ${label}`); }
+  else { failures.push(`${section} › ${label}${detail ? ` — ${detail}` : ""}`); console.log(`  ✘ ${label}${detail ? ` — ${detail}` : ""}`); }
+};
+
+const PW = `T-${randomBytes(9).toString("base64url")}`;
+// Après un refus de corps démesuré, le serveur ferme la connexion : la requête suivante peut tomber sur ce
+// canal fermé. On la rejoue une fois (un navigateur fait de même).
+const send = (path, init) => fetch(BASE + path, init).catch(() => new Promise((r) => setTimeout(r, 150)).then(() => fetch(BASE + path, init)));
+const post = (path, body, cookie, headers = {}) => send(path, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers }, body: typeof body === "string" ? body : JSON.stringify(body), redirect: "manual" });
+const login = async (username, password = PW) => {
+  const r = await post("/api/auth/login", { username, password });
+  const all = r.headers.getSetCookie?.() ?? [];
+  const pick = (n) => all.find((c) => c.startsWith(n + "="))?.split(";")[0] ?? null;
+  return { status: r.status, cookie: pick("rc_session"), device: pick("rc_device"), raw: all.find((c) => c.startsWith("rc_session=")) ?? "" };
+};
+const gql = async (cookie, query, variables) => {
+  const r = await post("/api/graphql", { query, variables }, cookie);
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, data: j.data, error: j.errors?.[0]?.message, code: j.errors?.[0]?.extensions?.code };
+};
+const denied = (r) => ["FORBIDDEN", "UNAUTHENTICATED"].includes(r.code);
+
+// ───────────────────────── préparation ─────────────────────────
+const cleanup = async () => {
+  const ids = (await sql(`SELECT id FROM users WHERE username LIKE 'test.%'`)).map((u) => u.id);
+  if (!ids.length) return;
+  await sql(`DELETE FROM order_events WHERE actor_id = ANY($1) OR order_id IN (SELECT id FROM orders WHERE created_by = ANY($1))`, [ids]);
+  await sql(`DELETE FROM orders WHERE created_by = ANY($1)`, [ids]);
+  await sql(`UPDATE orders SET validated_by = NULL WHERE validated_by = ANY($1)`, [ids]);
+  await sql(`DELETE FROM users WHERE id = ANY($1)`, [ids]);
+  await sql(`DELETE FROM articles WHERE name LIKE 'ZZ-TEST-%'`);
+};
+await cleanup();
+
+const [pA, pB] = await sql(`SELECT id, name FROM points WHERE kind = 'VENTE' AND active ORDER BY id LIMIT 2`);
+const central = (await sql(`SELECT id FROM points WHERE kind = 'CENTRALE' LIMIT 1`))[0];
+const deptA = (await sql(`SELECT d.id, d.name FROM departments d WHERE d.point_id = $1 AND d.active AND (SELECT count(*) FROM department_articles da JOIN articles a ON a.id = da.article_id WHERE da.department_id = d.id AND a.kind = 'PRODUIT' AND a.active) > 0 ORDER BY d.id LIMIT 1`, [pA.id]))[0];
+const deptB = (await sql(`SELECT id FROM departments WHERE point_id = $1 AND active ORDER BY id LIMIT 1`, [pB.id]))[0];
+const hash = await bcrypt.hash(PW, 10);
+const mk = async (username, role, point, dept) => (await sql(`INSERT INTO users (full_name, username, password_hash, role, point_id, department_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [`Test ${role}`, username, hash, role, point, dept]))[0].id;
+const ids = {
+  admin: await mk("test.admin", "ADMIN", null, null),
+  mgrA: await mk("test.manager.a", "MANAGER", pA.id, null),
+  mgrB: await mk("test.manager.b", "MANAGER", pB.id, null),
+  emp: await mk("test.employee", "EMPLOYEE", pA.id, deptA.id),
+  empB: await mk("test.employee.b", "EMPLOYEE", pB.id, deptB.id),
+  kitchen: await mk("test.kitchen", "KITCHEN", central.id, null),
+};
+const C = {};
+for (const [k, u] of Object.entries({ admin: "test.admin", mgrA: "test.manager.a", mgrB: "test.manager.b", emp: "test.employee", empB: "test.employee.b", kitchen: "test.kitchen" })) C[k] = (await login(u)).cookie;
+
+try {
+  // ───────────────────────── 1. authentification ─────────────────────────
+  group("Authentification");
+  ok(Object.values(C).every(Boolean), "les 6 comptes de test se connectent");
+  ok((await login("test.admin", "mauvais-mot-de-passe")).status === 401, "mot de passe faux refusé");
+  ok((await login("' OR 1=1 --", "x")).status === 401, "injection SQL dans l'identifiant refusée");
+  ok((await post("/api/auth/login", "{ pas du json")).status === 400, "corps illisible → 400, pas de plantage");
+  const raw = (await login("test.admin")).raw ?? "";
+  ok(/HttpOnly/i.test(raw) && /SameSite=lax/i.test(raw), "cookie de session HttpOnly + SameSite");
+  if (BASE.startsWith("https")) ok(/Secure/i.test(raw), "cookie marqué Secure en HTTPS");
+  let locked = 0;
+  for (let i = 0; i < 14; i++) locked = (await login("test.compte.inexistant", "x" + i)).status;
+  ok(locked === 429, "verrou après échecs répétés sur un même compte (anti force brute)", `dernier statut ${locked}`);
+  const spoof = await post("/api/auth/login", { username: "test.compte.inexistant", password: "x" }, null, { "x-forwarded-for": "9.9.9.9" });
+  ok(spoof.status === 429, "le verrou ne se contourne pas en falsifiant l'adresse IP");
+  ok((await gql(null, "{ orders { id } }")).code === "UNAUTHENTICATED", "API refusée sans session");
+  ok((await gql("rc_session=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.faux", "{ me { id } }")).data?.me == null, "jeton falsifié ignoré");
+  ok((await gql("rc_session=eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.", "{ users { id } }")).code === "UNAUTHENTICATED", "jeton « alg: none » refusé");
+  for (const p of ["/tableau", "/commandes", "/equipe", "/live"]) {
+    const r = await fetch(BASE + p, { redirect: "manual" });
+    ok([302, 303, 307, 308].includes(r.status) && (r.headers.get("location") ?? "").includes("/login"), `page ${p} redirige vers la connexion sans session`);
+  }
+  const face = await post("/api/auth/face", { descriptor: [1, 2, 3] });
+  ok(face.status === 400, "Face ID : empreinte malformée refusée");
+  const face2 = await post("/api/auth/face", { descriptor: Array.from({ length: 128 }, () => Math.random() - 0.5) });
+  ok(face2.status === 401 || face2.status === 429, "Face ID : visage inconnu refusé");
+
+  // ───────────────────────── 2. contrôle d'accès ─────────────────────────
+  group("Contrôle d'accès (qui peut voir / faire quoi)");
+  for (const [who, c] of [["employé", C.emp], ["cuisine", C.kitchen]]) {
+    ok(denied(await gql(c, "{ users { id username } }")), `${who} : liste des comptes refusée`);
+    ok(denied(await gql(c, "{ dashboard { kpis { ordersToday } } }")), `${who} : tableau de bord refusé`);
+    ok(denied(await gql(c, "{ events { id message } }")), `${who} : traçabilité refusée`);
+    ok(denied(await gql(c, "{ articles { id } }")), `${who} : gestion du catalogue refusée`);
+    ok(denied(await gql(c, `mutation { saveUser(input: { fullName: "X", username: "test.intrus", password: "motdepasse9", role: "ADMIN" }) { id } }`)), `${who} : création de compte refusée`);
+    ok(denied(await gql(c, `mutation { setDeadline(pointId: ${pA.id}, time: "23:59") { id } }`)), `${who} : heure limite refusée`);
+    ok(denied(await gql(c, `mutation { savePoint(input: { id: ${pA.id}, name: "Piraté", orderDeadline: "10:00" }) { id } }`)), `${who} : structure refusée`);
+  }
+  ok(denied(await gql(C.emp, "{ production { key } }")), "employé : liste de production refusée");
+  ok(denied(await gql(C.mgrA, `mutation { savePoint(input: { id: ${pA.id}, name: "X", orderDeadline: "10:00" }) { id } }`)), "manager : structure réservée à la direction");
+  ok(denied(await gql(C.mgrA, `mutation { setDeadline(pointId: ${pB.id}, time: "10:00") { id } }`)), "manager : heure limite de l'autre restaurant refusée");
+  const esc = await gql(C.mgrA, `mutation { saveUser(input: { fullName: "Test Escalade", username: "test.escalade", password: "motdepasse9", role: "ADMIN", departmentId: ${deptA.id} }) { role pointId } }`);
+  ok(esc.data?.saveUser.role === "EMPLOYEE" && esc.data?.saveUser.pointId === pA.id, "manager : ne peut créer que des employés de son restaurant (demande « ADMIN » rabattue)");
+  ok(denied(await gql(C.mgrA, `mutation { saveUser(input: { id: ${ids.admin}, fullName: "X", username: "test.admin", role: "EMPLOYEE", departmentId: ${deptA.id} }) { id } }`)), "manager : ne peut pas modifier un compte direction");
+  ok(denied(await gql(C.mgrA, `mutation { saveUser(input: { id: ${ids.empB}, fullName: "X", username: "test.employee.b", role: "EMPLOYEE", departmentId: ${deptA.id} }) { id } }`)), "manager : ne peut pas modifier un employé de l'autre restaurant");
+  ok(denied(await gql(C.mgrA, `mutation { removeFace(userId: ${ids.empB}) }`)), "manager : Face ID d'un employé de l'autre restaurant refusé");
+  ok(denied(await gql(C.emp, `mutation { removeFace(userId: ${ids.admin}) }`)), "employé : Face ID d'un autre compte refusé");
+  const usersA = (await gql(C.mgrA, "{ users { pointId role } }")).data?.users ?? [];
+  ok(usersA.length > 0 && usersA.every((u) => u.pointId === pA.id), "manager : ne voit que les comptes de son restaurant");
+  const dump = JSON.stringify((await gql(C.admin, "{ users { id username fullName role hasFace } }")).data ?? {});
+  ok(!/password|hash|descriptor/i.test(dump), "aucun mot de passe ni empreinte faciale dans les réponses");
+  ok((await gql(C.admin, "{ users { passwordHash } }")).error != null && (await gql(C.admin, "{ users { faceDescriptor } }")).error != null, "ces champs n'existent pas dans l'API");
+
+  // ───────────────────────── 3. parcours d'une commande ─────────────────────────
+  group("Parcours d'une commande et règles métier");
+  const catalog = (await gql(C.emp, `{ catalog(kind: "PRODUIT") { id name } }`)).data.catalog;
+  const [a1, a2] = catalog;
+  const rest = catalog.slice(2).map((a) => a.id);
+  const create = (items, declined, cookie = C.emp, extra = "") => gql(cookie, `mutation($i: [OrderItemInput!]!, $d: [Int!]) { createOrder(input: { kind: "PRODUIT", items: $i, declinedArticleIds: $d ${extra} }) { id code status items { id articleId qtyRequested } } }`, { i: items, d: declined });
+  ok((await create([{ articleId: a1.id, qty: 3 }], [])).code === "INCOMPLETE" || catalog.length === 1, "employé : liste incomplète refusée");
+  for (const [bad, label] of [[-5, "négative"], [0, "nulle"], [1e9, "démesurée"]]) ok((await create([{ articleId: a1.id, qty: bad }], [a2?.id, ...rest].filter(Boolean))).error != null, `quantité ${label} refusée`);
+  const foreign = (await sql(`SELECT a.id FROM articles a WHERE a.kind = 'PRODUIT' AND NOT EXISTS (SELECT 1 FROM department_articles da WHERE da.article_id = a.id AND da.department_id = $1) LIMIT 1`, [deptA.id]))[0];
+  if (foreign) ok((await create([{ articleId: foreign.id, qty: 1 }], catalog.map((a) => a.id))).error != null, "article hors de la liste du département refusé");
+  const xss = `<script>alert(1)</script><img src=x onerror=alert(2)>`;
+  const made = await gql(C.emp, `mutation($i: [OrderItemInput!]!, $d: [Int!], $n: String) { createOrder(input: { kind: "PRODUIT", items: $i, declinedArticleIds: $d, note: $n }) { id code status note items { id articleId } } }`, { i: [{ articleId: a1.id, qty: 4 }, ...(a2 ? [{ articleId: a2.id, qty: 2 }] : [])], d: rest, n: xss });
+  const o = made.data?.createOrder;
+  ok(!!o && o.status === "EN_ATTENTE", "commande complète acceptée (en attente du manager)", made.error);
+  ok(o?.note === xss, "une note contenant du HTML est conservée telle quelle (l'affichage l'échappe, voir test navigateur)");
+  const oid = o.id;
+  ok((await gql(C.empB, `{ order(id: ${oid}) { id } }`)).data?.order == null, "employé d'un autre restaurant : commande invisible");
+  ok((await gql(C.mgrB, `{ order(id: ${oid}) { id } }`)).data?.order == null, "manager de l'autre restaurant : commande invisible");
+  ok((await gql(C.kitchen, `{ order(id: ${oid}) { id } }`)).data?.order == null, "cuisine : commande non validée invisible");
+  ok(denied(await gql(C.emp, `mutation { validateOrder(id: ${oid}, items: []) { id } }`)), "employé : ne peut pas valider sa propre commande");
+  ok(denied(await gql(C.mgrB, `mutation { validateOrder(id: ${oid}, items: []) { id } }`)), "manager de l'autre restaurant : validation refusée");
+  ok(denied(await gql(C.mgrB, `mutation { deleteOrder(id: ${oid}) }`)), "manager de l'autre restaurant : suppression refusée");
+  ok(denied(await gql(C.kitchen, `mutation { acceptOrder(id: ${oid}) { id } }`)) || (await gql(C.kitchen, `mutation { acceptOrder(id: ${oid}) { id } }`)).code === "CONFLICT", "cuisine : ne peut pas accepter une commande non validée");
+  const upd = await gql(C.mgrA, `mutation { updateOrder(id: ${oid}, items: [{ itemId: ${o.items[0].id}, qty: 7 }], note: "note corrigée") { note items { id qtyRequested } } }`);
+  ok(upd.data?.updateOrder.items.find((i) => i.id === o.items[0].id)?.qtyRequested === 7, "manager : modification des quantités");
+  const both = await Promise.all([gql(C.mgrA, `mutation { validateOrder(id: ${oid}, items: []) { status } }`), gql(C.admin, `mutation { validateOrder(id: ${oid}, items: []) { status } }`)]);
+  ok(both.filter((r) => r.data).length === 1 && both.filter((r) => r.code === "CONFLICT").length === 1, "deux validations simultanées : une seule passe");
+  ok((await gql(C.kitchen, `{ order(id: ${oid}) { id } }`)).data?.order?.id === oid, "cuisine : voit la commande une fois validée");
+  ok(denied(await gql(C.mgrA, `mutation { acceptOrder(id: ${oid}) { id } }`)), "manager : ne peut pas accepter à la place de la cuisine");
+  ok((await gql(C.kitchen, `mutation { acceptOrder(id: ${oid}) { status } }`)).data?.acceptOrder.status === "ACCEPTEE", "cuisine : acceptation");
+  ok((await gql(C.mgrA, `mutation { updateOrder(id: ${oid}, items: []) { id } }`)).code === "CONFLICT", "manager : plus de modification après acceptation");
+  ok((await gql(C.mgrA, `mutation { deleteOrder(id: ${oid}) }`)).code === "CONFLICT", "manager : plus de suppression après acceptation");
+  ok((await gql(C.mgrA, `mutation { receiveOrder(id: ${oid}, items: []) { id } }`)).code === "CONFLICT", "réception impossible avant l'expédition");
+  ok((await gql(C.kitchen, `mutation { shipOrder(id: ${oid}) { status } }`)).data?.shipOrder.status === "EN_LIVRAISON", "cuisine : expédition");
+  const rec = await gql(C.mgrA, `mutation { receiveOrder(id: ${oid}, items: [{ itemId: ${o.items[0].id}, qty: 6 }]) { status events { action message } } }`);
+  ok(rec.data?.receiveOrder.status === "RECUE", "manager : réception");
+  const acts = rec.data?.receiveOrder.events.map((e) => e.action) ?? [];
+  ok(["CREATED", "UPDATED", "VALIDATED", "ACCEPTED", "SHIPPED", "RECEIVED"].every((a) => acts.includes(a)), "traçabilité : chaque étape est inscrite", acts.join(","));
+  ok(/écart/i.test(rec.data?.receiveOrder.events.at(-1)?.message ?? ""), "traçabilité : l'écart de réception est noté");
+  ok((await gql(C.admin, `mutation { deleteOrder(id: ${oid}) }`)).data?.deleteOrder === true, "direction : suppression d'une commande terminée");
+  const trace = (await sql(`SELECT message FROM order_events WHERE action = 'DELETED' AND actor_id = $1 ORDER BY id DESC LIMIT 1`, [ids.admin]))[0]?.message ?? "";
+  ok(trace.includes(o.code), "la suppression laisse une trace durable avec le contenu");
+
+  // ───────────────────────── 4. injections ─────────────────────────
+  group("Injections et entrées hostiles");
+  const before = (await sql(`SELECT count(*)::int AS n FROM users`))[0].n;
+  for (const payload of ["' OR '1'='1", "'; DROP TABLE users; --", "%' UNION SELECT password_hash FROM users --", "\\", "%_%", "\u0000", "a".repeat(5000)]) {
+    const r = await gql(C.admin, `query($s: String) { orders(filter: { search: $s, limit: 5 }) { id } }`, { s: payload });
+    ok(r.error == null || !/syntax|pg_|relation|column/i.test(r.error), `recherche hostile neutralisée (${JSON.stringify(payload.slice(0, 22))})`, r.error);
+  }
+  ok((await sql(`SELECT count(*)::int AS n FROM users`))[0].n === before && (await sql(`SELECT to_regclass('users') AS t`))[0].t === "users", "la table des comptes est intacte");
+  const inj = await gql(C.admin, `query($d: [String!]) { dashboard(dates: $d) { kpis { ordersToday } } }`, { d: ["2026-11-15'); DROP TABLE orders; --", "pas-une-date"] });
+  ok(inj.error == null && inj.data?.dashboard, "dates hostiles ignorées par le tableau de bord");
+  const far = await gql(C.admin, `query($d: [String!]) { dashboard(dates: $d) { kpis { ordersToday } } }`, { d: Array.from({ length: 400 }, (_, i) => `2025-${String((i % 12) + 1).padStart(2, "0")}-${String((i % 28) + 1).padStart(2, "0")}`) });
+  ok(far.error == null || /trop longue/i.test(far.error), "période démesurée bornée");
+  const name = await gql(C.admin, `mutation($n: String!) { saveArticle(input: { kind: "PRODUIT", category: "Test", name: $n, unit: "u", sizes: [], icon: "x" }) { id name } }`, { n: `ZZ-TEST-<b>${"x".repeat(200)}` });
+  ok(name.error != null, "nom d'article trop long refusé");
+  ok((await gql(C.admin, `mutation { setDeadline(pointId: ${pA.id}, time: "25:99") { id } }`)).error != null, "heure invalide refusée");
+  ok((await gql(C.admin, `mutation { saveUser(input: { fullName: "T", username: "test.court", password: "123", role: "EMPLOYEE", pointId: ${pA.id}, departmentId: ${deptA.id} }) { id } }`)).error != null, "mot de passe trop court refusé");
+
+  // ───────────────────────── 5. requêtes abusives ─────────────────────────
+  group("Requêtes abusives et forgées");
+  const deep = `{ points { departments { __typename ${"... on Department { __typename ".repeat(1)} } ${"}".repeat(1)} } } }`;
+  void deep;
+  const bomb = `{ ${Array.from({ length: 400 }, (_, i) => `a${i}: dashboard { kpis { ordersToday } }`).join(" ")} }`;
+  const b = await gql(C.admin, bomb);
+  ok(b.code === "QUERY_TOO_COMPLEX" || b.status === 413 || (b.error && !b.data), "400 alias dans une requête : refusé avant exécution", b.error);
+  const batch = await post("/api/graphql", [{ query: "{ me { id } }" }, { query: "{ me { id } }" }], C.admin);
+  ok(batch.status >= 400 || !Array.isArray(await batch.json().catch(() => null)), "requêtes groupées (batch) refusées");
+  const big = await post("/api/graphql", { query: "{ me { id } }", variables: { x: "y".repeat(300_000) } }, C.admin);
+  ok(big.status === 413 || big.status >= 400, "corps démesuré refusé", String(big.status));
+  const csrf = await post("/api/graphql", { query: `mutation { deleteOrder(id: 1) }` }, C.admin, { origin: "https://site-pirate.example" });
+  ok(csrf.status === 403, "requête forgée depuis un autre site (CSRF) refusée");
+  const csrfLogin = await post("/api/auth/login", { username: "test.admin", password: PW }, null, { origin: "https://site-pirate.example" });
+  ok(csrfLogin.status === 403, "connexion depuis un autre site refusée");
+  const get = await fetch(`${BASE}/api/graphql?query=${encodeURIComponent("mutation { deleteOrder(id: 1) }")}`, { headers: { cookie: C.admin, accept: "application/json" } });
+  const gj = await get.json().catch(() => ({}));
+  ok(get.status >= 400 || gj.errors, "mutation par simple lien (GET) refusée");
+  const page = await fetch(BASE + "/login");
+  const h = page.headers;
+  ok(h.get("x-frame-options") === "DENY" && h.get("x-content-type-options") === "nosniff", "en-têtes anti-détournement de clic et anti-MIME");
+  ok(!h.get("x-powered-by"), "la technologie du serveur n'est pas annoncée");
+  ok((await fetch(BASE + "/.env.local")).status === 404 && (await fetch(BASE + "/db/schema.sql")).status === 404 && (await fetch(BASE + "/certs/key.pem")).status === 404, "fichiers sensibles (.env, schéma, clé) non servis");
+  ok(/no-store/.test((await post("/api/graphql", { query: "{ me { id } }" }, C.admin)).headers.get("cache-control") ?? ""), "réponses de l'API non mises en cache");
+
+  // ───────────────────────── 6. sessions ─────────────────────────
+  group("Sessions");
+  const tmp = await mk("test.session", "EMPLOYEE", pA.id, deptA.id);
+  const s1 = (await login("test.session")).cookie;
+  ok((await gql(s1, "{ me { id } }")).data?.me?.id === tmp, "session ouverte");
+  const NEW = PW + "-nouveau";
+  ok((await gql(s1, `mutation($c: String!, $n: String!) { changePassword(current: $c, next: $n) }`, { c: "faux", n: NEW })).error != null, "changement de mot de passe : ancien mot de passe exigé");
+  ok((await gql(s1, `mutation($c: String!, $n: String!) { changePassword(current: $c, next: $n) }`, { c: PW, n: NEW })).data?.changePassword === true, "changement de mot de passe");
+  ok((await gql(s1, "{ me { id } }")).data?.me == null, "l'ancienne session est invalidée après le changement");
+  ok((await login("test.session", PW)).status === 401 && (await login("test.session", NEW)).status === 200, "seul le nouveau mot de passe fonctionne");
+  const s2 = (await login("test.session", NEW)).cookie;
+  await gql(C.admin, `mutation { saveUser(input: { id: ${tmp}, fullName: "Test EMPLOYEE", username: "test.session", role: "EMPLOYEE", pointId: ${pA.id}, departmentId: ${deptA.id}, active: false }) { id } }`);
+  ok((await gql(s2, "{ me { id } }")).data?.me == null, "compte désactivé : accès coupé immédiatement");
+  ok((await login("test.session", NEW)).status === 401, "compte désactivé : connexion refusée");
+  const out = await post("/api/auth/logout", {}, C.empB);
+  ok(/rc_session=;/.test(out.headers.get("set-cookie") ?? ""), "déconnexion : cookie effacé");
+
+  // ───────────────────────── 7. correctifs issus de l'audit ─────────────────────────
+  group("Correctifs de l'audit de sécurité");
+  const evil = { origin: "https://site-pirate.example" };
+  const getEvil = await fetch(`${BASE}/api/graphql?query=${encodeURIComponent("{ users { username } }")}`, { headers: { cookie: C.admin, ...evil } });
+  ok(getEvil.status === 403, "lecture (GET) depuis une autre origine refusée");
+  ok(!getEvil.headers.get("access-control-allow-origin") && !getEvil.headers.get("access-control-allow-credentials"), "aucun en-tête CORS : une autre origine ne peut pas lire l'API");
+  const pre = await fetch(`${BASE}/api/graphql`, { method: "OPTIONS", headers: { ...evil, "access-control-request-method": "POST", "access-control-request-headers": "content-type,x-forwarded-host" } });
+  ok(!pre.headers.get("access-control-allow-origin"), "pré-vérification CORS d'une autre origine non accordée");
+  const xfh = await post("/api/graphql", { query: "{ me { id } }" }, C.admin, { ...evil, "x-forwarded-host": "site-pirate.example" });
+  ok(xfh.status === 403, "X-Forwarded-Host falsifié : l'origine reste refusée");
+  const sse = await fetch(`${BASE}/api/graphql?query=${encodeURIComponent("subscription { liveEvent { id } }")}`, { headers: { cookie: C.admin, accept: "text/event-stream", ...evil } });
+  ok(sse.status === 403, "flux temps réel depuis une autre origine refusé");
+  await sse.body?.cancel().catch(() => {});
+  // corps envoyé par morceaux, sans Content-Length
+  const chunk = "x".repeat(64_000);
+  const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"query":"{ me { id } }","variables":{"x":"')); for (let i = 0; i < 6; i++) c.enqueue(new TextEncoder().encode(chunk)); c.enqueue(new TextEncoder().encode('"}}')); c.close(); } });
+  const chunked = await fetch(`${BASE}/api/graphql`, { method: "POST", headers: { "content-type": "application/json", cookie: C.admin }, body: stream, duplex: "half" }).catch(() => ({ status: 0 }));
+  ok(chunked.status === 413 || chunked.status === 0, "corps démesuré envoyé par morceaux (sans Content-Length) refusé", String(chunked.status));
+  const bigLogin = await post("/api/auth/login", { username: "test.admin", password: "x".repeat(50_000) });
+  ok(bigLogin.status >= 400 && bigLogin.status !== 401, "connexion : corps démesuré refusé avant toute vérification", String(bigLogin.status));
+  const amp = await gql(C.kitchen, `{ orders(filter: { limit: 300 }) { ${Array.from({ length: 100 }, (_, i) => `e${i}: events { id }`).join(" ")} } }`);
+  ok(amp.code === "QUERY_TOO_COMPLEX", "amplification par alias répétés (300 commandes × 100 fois le même champ) refusée avant exécution", amp.error ?? "exécutée");
+  const few = await gql(C.kitchen, `{ orders(filter: { limit: 300 }) { a: events { id } b: events { id } c: events { id } } }`);
+  ok(few.data != null, "une requête normale avec quelques alias reste acceptée", few.error);
+  ok((await post("/api/graphql", { query: "{ me { id } }", variables: { n: "a\u0000b" } }, C.admin)).status >= 400, "octet nul refusé");
+  const badDates = await gql(C.admin, `query($d: [String!]) { todayStatus(dates: $d) { state } dashboard(dates: $d) { kpis { ordersToday } } }`, { d: ["2026-02-30", "0000-01-01", "9999-99-99"] });
+  ok(badDates.error == null, "dates impossibles (30 février, an 0) ignorées sans erreur", badDates.error);
+  ok(denied(await gql(C.mgrA, `mutation { saveArticle(input: { kind: "PRODUIT", category: "Test", name: "ZZ-TEST-mgr", unit: "u", sizes: [], icon: "x" }) { id } }`)), "manager : ne peut plus modifier le catalogue commun aux restaurants");
+  ok(((await gql(C.kitchen, "{ todayStatus { state } }")).data?.todayStatus ?? [1]).length === 0, "cuisine : état des commandes non validées masqué");
+
+  // Face ID lié à l'appareil
+  const desc = Array.from({ length: 128 }, (_, i) => Math.sin(i * 7.3) * 0.2);
+  const noPw = await gql(C.emp, `mutation($d: [Float!]!) { enrollFace(descriptor: $d, password: "faux-mot-de-passe") }`, { d: desc });
+  ok(noPw.error != null, "enregistrer un visage exige le mot de passe (une session empruntée ne suffit pas)");
+  ok((await gql(C.emp, `mutation($d: [Float!]!, $p: String!) { enrollFace(descriptor: $d, password: $p) }`, { d: desc, p: PW })).data?.enrollFace === true, "enregistrement du visage avec le mot de passe");
+  ok((await post("/api/auth/face", { descriptor: desc })).status === 401, "Face ID : le bon visage SANS appareil de confiance est refusé (une photo ne suffit plus)");
+  const dev = (await login("test.employee")).device;
+  ok(!!dev, "la connexion par mot de passe marque l'appareil comme étant de confiance");
+  ok((await post("/api/auth/face", { descriptor: desc }, dev)).status === 200, "Face ID : accepté sur l'appareil de confiance");
+  const devB = (await login("test.employee.b")).device;
+  ok((await post("/api/auth/face", { descriptor: desc }, devB)).status === 401, "Face ID : refusé sur l'appareil de quelqu'un d'autre");
+  ok((await post("/api/auth/face", { descriptor: desc }, "rc_device=eyJhbGciOiJIUzI1NiJ9.eyJ1IjpbMV19.faux")).status === 401, "Face ID : jeton d'appareil falsifié refusé");
+
+  // mot de passe provisoire
+  const prov = await login("test.escalade", "motdepasse9");
+  ok(prov.status === 200 && (await gql(prov.cookie, "{ orders { id } }")).code === "PASSWORD_CHANGE_REQUIRED", "compte créé par un tiers : rien n'est accessible avant le changement du mot de passe provisoire");
+  ok((await gql(prov.cookie, `mutation { changePassword(current: "motdepasse9", next: "${PW}-def") }`)).data?.changePassword === true, "changement du mot de passe provisoire");
+  const after = await login("test.escalade", `${PW}-def`);
+  ok((await gql(after.cookie, "{ orders { id } }")).error == null, "accès normal après le changement");
+
+  // flux temps réel coupé quand le compte est désactivé
+  const sid = await mk("test.stream", "EMPLOYEE", pA.id, deptA.id);
+  const sc = (await login("test.stream")).cookie;
+  const ctl = new AbortController();
+  let leaked = 0;
+  const live = await fetch(`${BASE}/api/graphql?query=${encodeURIComponent("subscription { liveEvent { id action } }")}`, { headers: { cookie: sc, accept: "text/event-stream" }, signal: ctl.signal });
+  (async () => { try { const dec = new TextDecoder(); for await (const c of live.body) if (dec.decode(c).includes("event: next")) leaked++; } catch {} })();
+  await new Promise((r) => setTimeout(r, 5600));
+  await sql(`UPDATE users SET active = FALSE, session_version = session_version + 1 WHERE id = $1`, [sid]);
+  const o2 = (await gql(C.emp, `mutation($i: [OrderItemInput!]!, $d: [Int!]) { createOrder(input: { kind: "PRODUIT", items: $i, declinedArticleIds: $d }) { id } }`, { i: [{ articleId: a1.id, qty: 1 }], d: catalog.slice(1).map((a) => a.id) })).data?.createOrder;
+  await new Promise((r) => setTimeout(r, 1500));
+  ctl.abort();
+  ok(!!o2 && leaked === 0, "flux temps réel : plus aucun événement après désactivation du compte", `reçus : ${leaked}`);
+  if (o2) await gql(C.admin, `mutation { deleteOrder(id: ${o2.id}) }`);
+
+  // changer de mot de passe efface le visage enregistré
+  await gql(C.emp, `mutation { changePassword(current: "${PW}", next: "${PW}-emp") }`);
+  ok((await sql(`SELECT face_descriptor FROM users WHERE id = $1`, [ids.emp]))[0].face_descriptor == null, "changer de mot de passe efface le visage enregistré");
+
+  // ───────────────────────── 8. charge ─────────────────────────
+  if (LOAD) {
+    group("Charge");
+    const run = async (n, conc, fn) => {
+      const times = [];
+      let errors = 0, i = 0;
+      const t0 = performance.now();
+      await Promise.all(Array.from({ length: conc }, async () => {
+        while (i < n) {
+          i++;
+          const t = performance.now();
+          try { if (!(await fn())) errors++; } catch { errors++; }
+          times.push(performance.now() - t);
+        }
+      }));
+      times.sort((a, b) => a - b);
+      return { rps: Math.round((n / (performance.now() - t0)) * 1000), p50: Math.round(times[Math.floor(n * 0.5)]), p95: Math.round(times[Math.floor(n * 0.95)]), max: Math.round(times.at(-1)), errors };
+    };
+    const dashQ = `{ dashboard { kpis { ordersToday pendingValidation } byPoint { pointName ordersToday } perDay { day count } topArticles { name lines } } todayStatus { departmentName state } }`;
+    const d = await run(400, 40, async () => (await gql(C.admin, dashQ)).data != null);
+    console.log(`    tableau de bord : 400 requêtes, 40 en parallèle → ${d.rps}/s · médiane ${d.p50} ms · p95 ${d.p95} ms · max ${d.max} ms · erreurs ${d.errors}`);
+    ok(d.errors === 0 && d.p95 < 2500, "tableau de bord sous charge : aucune erreur, p95 < 2,5 s");
+    const l = await run(600, 60, async () => (await gql(C.mgrA, `{ orders(filter: { limit: 100 }) { id code status items { name qtyRequested } } orderCounts { status count } }`)).data != null);
+    console.log(`    liste des commandes : 600 requêtes, 60 en parallèle → ${l.rps}/s · médiane ${l.p50} ms · p95 ${l.p95} ms · max ${l.max} ms · erreurs ${l.errors}`);
+    ok(l.errors === 0 && l.p95 < 2500, "liste des commandes sous charge : aucune erreur, p95 < 2,5 s");
+    // 80 écrans connectés au temps réel reçoivent-ils tous un événement ?
+    const ctrl = new AbortController();
+    let got = 0;
+    const streams = await Promise.all(Array.from({ length: 80 }, async () => {
+      const r = await fetch(`${BASE}/api/graphql?query=${encodeURIComponent("subscription { liveEvent { id action } }")}`, { headers: { cookie: C.admin, accept: "text/event-stream" }, signal: ctrl.signal });
+      (async () => { try { const dec = new TextDecoder(); for await (const chunk of r.body) if (dec.decode(chunk).includes("event: next")) { got++; break; } } catch {} })();
+      return r.status;
+    }));
+    await new Promise((r) => setTimeout(r, 1200));
+    await gql(C.admin, `mutation { setDeadline(pointId: ${pA.id}, time: "${(await sql(`SELECT to_char(order_deadline,'HH24:MI') t FROM points WHERE id=$1`, [pA.id]))[0].t}") { id } }`);
+    await new Promise((r) => setTimeout(r, 2500));
+    ctrl.abort();
+    console.log(`    temps réel : ${streams.filter((s) => s === 200).length}/80 connexions ouvertes, ${got}/80 ont reçu l'événement`);
+    ok(got === 80, "80 écrans en temps réel reçoivent l'événement");
+    const pool = (await sql(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database()`))[0].n;
+    console.log(`    connexions PostgreSQL ouvertes après la charge : ${pool}`);
+    ok(pool <= 30, "le nombre de connexions à la base reste borné");
+  }
+} catch (e) {
+  failures.push(`${section} › erreur inattendue : ${e.message}`);
+  console.error(e);
+} finally {
+  await cleanup();
+  await db.end();
+}
+
+console.log(`\n${"═".repeat(60)}\n  ${pass} tests réussis, ${failures.length} en échec  (${BASE})`);
+for (const f of failures) console.log(`  ✘ ${f}`);
+process.exit(failures.length ? 1 : 0);

@@ -1,0 +1,130 @@
+-- Red Castle — schéma PostgreSQL. Tous les identifiants sont SERIAL.
+
+CREATE TABLE IF NOT EXISTS points (
+  id             SERIAL PRIMARY KEY,
+  name           TEXT NOT NULL UNIQUE,
+  kind           TEXT NOT NULL CHECK (kind IN ('VENTE', 'CENTRALE')),
+  address        TEXT,
+  order_deadline TIME NOT NULL DEFAULT '15:00',
+  active         BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS departments (
+  id         SERIAL PRIMARY KEY,
+  point_id   INTEGER NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  icon       TEXT NOT NULL DEFAULT '🏷️',
+  active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (point_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id              SERIAL PRIMARY KEY,
+  full_name       TEXT NOT NULL,
+  username        TEXT NOT NULL UNIQUE,
+  password_hash   TEXT NOT NULL,
+  role            TEXT NOT NULL CHECK (role IN ('ADMIN', 'MANAGER', 'EMPLOYEE', 'KITCHEN')),
+  point_id        INTEGER REFERENCES points(id) ON DELETE SET NULL,
+  department_id   INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+  manager_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  face_descriptor DOUBLE PRECISION[],
+  active          BOOLEAN NOT NULL DEFAULT TRUE,
+  last_login_at   TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS articles (
+  id         SERIAL PRIMARY KEY,
+  kind       TEXT NOT NULL CHECK (kind IN ('VETEMENT', 'PRODUIT')),
+  category   TEXT NOT NULL DEFAULT 'Divers',
+  name       TEXT NOT NULL,
+  unit       TEXT NOT NULL DEFAULT 'pièce',
+  sizes      TEXT[] NOT NULL DEFAULT '{}',
+  icon       TEXT NOT NULL DEFAULT '📦',
+  active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (kind, name)
+);
+
+-- Liste configurée par les managers : quels articles chaque département peut commander.
+CREATE TABLE IF NOT EXISTS department_articles (
+  id            SERIAL PRIMARY KEY,
+  department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+  article_id    INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  max_qty       NUMERIC(10,2),
+  UNIQUE (department_id, article_id)
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id            SERIAL PRIMARY KEY,
+  code          TEXT UNIQUE,
+  kind          TEXT NOT NULL CHECK (kind IN ('VETEMENT', 'PRODUIT')),
+  point_id      INTEGER NOT NULL REFERENCES points(id),
+  department_id INTEGER NOT NULL REFERENCES departments(id),
+  created_by    INTEGER NOT NULL REFERENCES users(id),
+  status        TEXT NOT NULL DEFAULT 'EN_ATTENTE'
+                CHECK (status IN ('EN_ATTENTE', 'VALIDEE', 'ACCEPTEE', 'EN_LIVRAISON', 'RECUE', 'REFUSEE')),
+  note          TEXT,
+  is_late       BOOLEAN NOT NULL DEFAULT FALSE,
+  reject_reason TEXT,
+  validated_by  INTEGER REFERENCES users(id),
+  validated_at  TIMESTAMPTZ,
+  accepted_by   INTEGER REFERENCES users(id),
+  accepted_at   TIMESTAMPTZ,
+  shipped_by    INTEGER REFERENCES users(id),
+  shipped_at    TIMESTAMPTZ,
+  received_by   INTEGER REFERENCES users(id),
+  received_at   TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status);
+CREATE INDEX IF NOT EXISTS orders_point_created_idx ON orders (point_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_dept_created_idx ON orders (department_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id            SERIAL PRIMARY KEY,
+  order_id      INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  article_id    INTEGER NOT NULL REFERENCES articles(id),
+  size          TEXT,
+  qty_requested NUMERIC(10,2) NOT NULL CHECK (qty_requested > 0),
+  qty_validated NUMERIC(10,2),
+  qty_received  NUMERIC(10,2)
+);
+CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
+
+-- Journal de traçabilité : chaque action laisse une trace.
+CREATE TABLE IF NOT EXISTS order_events (
+  id         SERIAL PRIMARY KEY,
+  order_id   INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+  point_id   INTEGER REFERENCES points(id) ON DELETE SET NULL,
+  actor_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  action     TEXT NOT NULL,
+  message    TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_events_created_idx ON order_events (created_at DESC);
+CREATE INDEX IF NOT EXISTS order_events_order_idx ON order_events (order_id);
+
+-- Sessions : changer de mot de passe (ou désactiver un compte) invalide tous les jetons déjà émis.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
+
+-- Index pour les tableaux de bord et les listes quand le volume grandit.
+CREATE INDEX IF NOT EXISTS orders_created_idx ON orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_received_idx ON orders (received_at DESC) WHERE received_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orders_status_point_idx ON orders (status, point_id);
+CREATE INDEX IF NOT EXISTS order_items_article_idx ON order_items (article_id);
+CREATE INDEX IF NOT EXISTS order_events_point_created_idx ON order_events (point_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS users_point_idx ON users (point_id);
+CREATE INDEX IF NOT EXISTS users_department_idx ON users (department_id);
+CREATE INDEX IF NOT EXISTS department_articles_dept_idx ON department_articles (department_id);
+
+-- Mot de passe provisoire (compte créé ou réinitialisé par quelqu'un d'autre) : changement exigé à la connexion.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Diffusion des événements sans commande (suppression) : à quel département ils se rapportent,
+-- et si la cuisine avait le droit de voir la commande concernée.
+ALTER TABLE order_events ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL;
+ALTER TABLE order_events ADD COLUMN IF NOT EXISTS kitchen BOOLEAN NOT NULL DEFAULT TRUE;

@@ -1,0 +1,262 @@
+"use client";
+import { useCallback, useMemo, useState } from "react";
+import { Pencil, Plus, ScanFace, Search, ShieldCheck, Trash2, UserX } from "lucide-react";
+import { FaceCapture } from "@/components/face-capture";
+import { gql, useQuery } from "@/lib/client";
+import { useApp } from "@/components/app-context";
+import { shortPoint } from "@/components/orders";
+import { Empty, ErrorBox, Guard, Loading, Modal, PageHeader, Spinner } from "@/components/ui";
+import { ROLE_LABEL, timeAgo } from "@/lib/format";
+import { Select } from "@/components/select";
+
+type U = { id: number; fullName: string; username: string; role: string; pointId: number | null; pointName: string | null; departmentId: number | null; departmentName: string | null; hasFace: boolean; active: boolean; lastLoginAt: string | null };
+type P = { id: number; name: string; kind: string; departments: { id: number; name: string; icon: string; active: boolean }[] };
+type Form = { id: number | null; fullName: string; username: string; password: string; role: string; pointId: number | null; departmentId: number | null; active: boolean };
+
+const Q = `{ users { id fullName username role pointId pointName departmentId departmentName hasFace active lastLoginAt }
+             points { id name kind departments { id name icon active } } }`;
+
+export default function EquipePage() {
+  return (
+    <Guard roles={["ADMIN", "MANAGER"]}>
+      <Equipe />
+    </Guard>
+  );
+}
+
+function Equipe() {
+  const { me, toast } = useApp();
+  const admin = me.role === "ADMIN";
+  const { data, error, loading, refetch } = useQuery<{ users: U[]; points: P[] }>(Q);
+  const [search, setSearch] = useState("");
+  const [form, setForm] = useState<Form | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [faceFor, setFaceFor] = useState<U | null>(null); // fiche Face ID ouverte
+  const [capturing, setCapturing] = useState(false);
+  const [facePw, setFacePw] = useState(""); // mot de passe de la personne connectée, exigé pour enregistrer un visage
+
+  const salePoints = useMemo(() => (data?.points ?? []).filter((p) => p.kind === "VENTE"), [data]);
+  const users = (data?.users ?? []).filter((u) => !search || `${u.fullName} ${u.username} ${u.departmentName ?? ""} ${u.pointName ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const canEdit = (u: U) => admin || u.role === "EMPLOYEE";
+
+  const blank = (): Form => ({ id: null, fullName: "", username: "", password: "", role: "EMPLOYEE", pointId: admin ? (salePoints[0]?.id ?? null) : me.pointId, departmentId: null, active: true });
+  const edit = (u: U): Form => ({ id: u.id, fullName: u.fullName, username: u.username, password: "", role: u.role, pointId: u.pointId, departmentId: u.departmentId, active: u.active });
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      await gql(`mutation($input: UserInput!) { saveUser(input: $input) { id } }`, { input: { ...form, password: form.password || null } });
+      toast({ tone: "success", title: form.id ? "Compte mis à jour" : "Compte créé" });
+      setForm(null);
+      void refetch();
+    } catch (err) {
+      setFormError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // la fiche suit les données fraîches (statut Face ID à jour après chaque action)
+  const faceUser = faceFor ? (data?.users.find((x) => x.id === faceFor.id) ?? faceFor) : null;
+
+  const removeFace = async (u: U) => {
+    try {
+      await gql(`mutation($id: Int!) { removeFace(userId: $id) }`, { id: u.id });
+      toast({ tone: "success", title: `Face ID supprimé pour ${u.fullName}` });
+      void refetch();
+    } catch (err) {
+      toast({ tone: "error", title: "Action impossible", body: (err as Error).message });
+    }
+  };
+
+  const faceId = faceFor?.id;
+  const onFace = useCallback(
+    async (descriptor: number[]) => {
+      try {
+        await gql(`mutation($d: [Float!]!, $id: Int, $p: String!) { enrollFace(descriptor: $d, userId: $id, password: $p) }`, { d: descriptor, id: faceId, p: facePw });
+        toast({ tone: "success", title: "Face ID enregistré", body: "Elle pourra s'en servir sur tout appareil où elle s'est déjà connectée avec son mot de passe." });
+        void refetch();
+        setTimeout(() => setCapturing(false), 900);
+        return true;
+      } catch (err) {
+        toast({ tone: "error", title: "Enregistrement impossible", body: (err as Error).message });
+        setCapturing(false); // erreur côté serveur (doublon, droits) : inutile de réessayer en boucle
+        return true;
+      }
+    },
+    [faceId, facePw, refetch, toast],
+  );
+
+  const depts = salePoints.find((p) => p.id === form?.pointId)?.departments.filter((d) => d.active) ?? [];
+
+  return (
+    <>
+      <PageHeader eyebrow={admin ? "Admin ↔ Managers ↔ Employés" : (me.pointName ?? "")} title={admin ? "Équipe" : "Mes employés"}>
+        <button className="btn-primary" onClick={() => { setFormError(null); setForm(blank()); }}>
+          <Plus className="size-4" /> {admin ? "Nouveau compte" : "Nouvel employé"}
+        </button>
+      </PageHeader>
+
+      <div className="relative mb-5 max-w-md">
+        <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-mute" />
+        <input className="input !pl-10" placeholder="Rechercher une personne…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Rechercher une personne" />
+      </div>
+
+      {error && <ErrorBox message={error} />}
+      {loading && !data ? (
+        <Loading />
+      ) : users.length === 0 ? (
+        <Empty icon="👥" title="Personne à afficher" hint="Créez un premier compte pour votre équipe." />
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {users.map((u) => (
+            <li key={u.id} className={`card flex items-start gap-3 p-4 ${u.active ? "" : "opacity-55"}`}>
+              <span className="grid size-11 shrink-0 place-items-center rounded-full border border-gold-500/30 bg-ink-800 font-display text-xl font-semibold text-gold-300">
+                {u.fullName.charAt(0).toUpperCase()}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold text-cream">
+                  {u.fullName} {u.id === me.id && <span className="text-xs font-normal text-mute">(vous)</span>}
+                </p>
+                <p className="truncate font-mono text-xs text-mute">{u.username}</p>
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                  <span className="rounded-full border border-gold-500/30 px-2 py-0.5 text-gold-300">{ROLE_LABEL[u.role]}</span>
+                  {u.pointName && u.role !== "KITCHEN" && <span className="rounded-full border border-white/10 px-2 py-0.5 text-cream/90">{shortPoint(u.pointName)}</span>}
+                  {u.departmentName && <span className="rounded-full border border-white/10 px-2 py-0.5 text-cream/90">{u.departmentName}</span>}
+                  {u.hasFace && <span className="flex items-center gap-1 rounded-full border border-emerald-400/30 px-2 py-0.5 text-emerald-300"><ScanFace className="size-3" /> Face ID</span>}
+                  {!u.active && <span className="flex items-center gap-1 rounded-full border border-rose-500/40 px-2 py-0.5 text-rose-300"><UserX className="size-3" /> Désactivé</span>}
+                </div>
+                <p className="mt-2 text-xs text-mute">{u.lastLoginAt ? `Dernière connexion ${timeAgo(u.lastLoginAt)}` : "Jamais connecté"}</p>
+              </div>
+              {canEdit(u) && (
+                <div className="flex flex-col gap-1.5">
+                  <button className="btn-ghost !min-h-10 !px-2.5" onClick={() => { setFormError(null); setForm(edit(u)); }} aria-label={`Modifier ${u.fullName}`} title="Modifier le compte">
+                    <Pencil className="size-4" />
+                  </button>
+                  <button className="btn-ghost !min-h-10 !px-2.5" onClick={() => { setCapturing(false); setFacePw(""); setFaceFor(u); }} aria-label={`Face ID de ${u.fullName}`} title="Gérer le Face ID">
+                    <ScanFace className={`size-4 ${u.hasFace ? "text-emerald-300" : ""}`} />
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <Modal
+        open={!!form}
+        onClose={() => setForm(null)}
+        title={form?.id ? "Modifier le compte" : admin ? "Nouveau compte" : "Nouvel employé"}
+        eyebrow="Équipe"
+        footer={
+          <>
+            <button className="btn-ghost" onClick={() => setForm(null)}>Annuler</button>
+            <button className="btn-primary" form="user-form" disabled={saving}>
+              {saving && <Spinner className="!text-onbrand" />} Enregistrer
+            </button>
+          </>
+        }
+      >
+        {form && (
+          <form id="user-form" onSubmit={save} className="space-y-4">
+            <div>
+              <label className="label" htmlFor="fn">Nom complet</label>
+              <input id="fn" className="input" required maxLength={80} value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="un">Identifiant</label>
+                <input id="un" className="input" required autoCapitalize="none" pattern="[a-zA-Z0-9._\-]{3,40}" title="3 à 40 caractères : lettres, chiffres, point, tiret" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })} />
+              </div>
+              <div>
+                <label className="label" htmlFor="pw">{form.id ? "Nouveau mot de passe" : "Mot de passe initial"}</label>
+                <input id="pw" type="password" className="input" autoComplete="new-password" minLength={8} required={!form.id} placeholder={form.id ? "Laisser vide pour ne pas changer" : "8 caractères minimum"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+              </div>
+            </div>
+            {admin && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="label" htmlFor="role">Rôle</label>
+                  <Select id="role" value={form.role} disabled={form.id === me.id} onChange={(v) => setForm({ ...form, role: v, departmentId: null })}
+                    options={Object.entries(ROLE_LABEL).map(([k, v]) => ({ value: k, label: v }))} />
+                </div>
+                {(form.role === "MANAGER" || form.role === "EMPLOYEE") && (
+                  <div>
+                    <label className="label" htmlFor="pt">Point de vente</label>
+                    <Select id="pt" value={form.pointId} onChange={(v) => setForm({ ...form, pointId: v, departmentId: null })}
+                      options={salePoints.map((p) => ({ value: p.id, label: p.name }))} />
+                  </div>
+                )}
+              </div>
+            )}
+            {form.role === "EMPLOYEE" && (
+              <div>
+                <label className="label" htmlFor="dp">Département</label>
+                <Select id="dp" value={form.departmentId} onChange={(v) => setForm({ ...form, departmentId: v })} placeholder={depts.length ? "Choisir…" : "Choisissez d'abord un point de vente"}
+                  options={depts.map((d) => ({ value: d.id, label: d.name, icon: d.icon }))} />
+              </div>
+            )}
+            {form.id && form.id !== me.id && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-white/10 px-3.5">
+                <input type="checkbox" className="size-4 accent-[#c8102e]" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
+                <span className="text-sm text-cream">Compte actif <span className="text-mute">— décochez pour bloquer l&apos;accès immédiatement</span></span>
+              </label>
+            )}
+            {form.id && (() => {
+              const fu = data?.users.find((x) => x.id === form.id);
+              return fu ? (
+                <button type="button" className="btn-ghost w-full justify-between" onClick={() => { setForm(null); setCapturing(false); setFaceFor(fu); }}>
+                  <span className="flex items-center gap-2"><ScanFace className="size-4" /> Face ID</span>
+                  <span className={`text-xs font-semibold ${fu.hasFace ? "text-emerald-300" : "text-mute"}`}>{fu.hasFace ? "Activé — gérer" : "Non configuré — configurer"}</span>
+                </button>
+              ) : null;
+            })()}
+            {formError && <ErrorBox message={formError} />}
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={!!faceUser} onClose={() => { setFaceFor(null); setCapturing(false); }} title={faceUser?.fullName ?? ""} eyebrow="Face ID" size="sm">
+        {faceUser && (
+          capturing ? (
+            <div>
+              <FaceCapture onDescriptor={onFace} idleHint={`Placez le visage de ${faceUser.fullName.split(" ")[0]} dans le cercle`} />
+              <button className="btn-ghost mt-4 w-full" onClick={() => setCapturing(false)}>Annuler</button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className={`flex items-center gap-3 rounded-xl border p-4 ${faceUser.hasFace ? "border-emerald-400/40 bg-emerald-400/10" : "border-white/10 bg-white/4"}`}>
+                {faceUser.hasFace ? <ShieldCheck className="size-6 shrink-0 text-emerald-300" /> : <ScanFace className="size-6 shrink-0 text-mute" />}
+                <div>
+                  <p className="text-sm font-semibold text-cream">{faceUser.hasFace ? "Face ID activé" : "Face ID non configuré"}</p>
+                  <p className="text-xs text-mute">
+                    {faceUser.hasFace ? "Cette personne peut se connecter avec son visage." : "Cette personne se connecte avec son identifiant et son mot de passe."}
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-mute">
+                La personne doit être devant la caméra de cet appareil. Aucune photo n&apos;est conservée : seule une empreinte numérique du visage est enregistrée.
+              </p>
+              <div>
+                <label className="label" htmlFor="eq-face-pw">Votre mot de passe (pour confirmer)</label>
+                <input id="eq-face-pw" type="password" className="input" autoComplete="current-password" value={facePw} onChange={(e) => setFacePw(e.target.value)} />
+              </div>
+              <button className="btn-primary w-full" disabled={!facePw} onClick={() => setCapturing(true)}>
+                <ScanFace className="size-4" /> {faceUser.hasFace ? "Mettre à jour le visage" : "Enregistrer le visage"}
+              </button>
+              {faceUser.hasFace && (
+                <button className="btn-danger w-full" onClick={() => removeFace(faceUser)}>
+                  <Trash2 className="size-4" /> Supprimer le Face ID
+                </button>
+              )}
+            </div>
+          )
+        )}
+      </Modal>
+    </>
+  );
+}
