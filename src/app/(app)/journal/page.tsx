@@ -19,6 +19,7 @@ const ACTIONS: Record<string, { label: string; chip: string }> = {
   RECEIVED: { label: "Réception", chip: "border-emerald-400/30 text-emerald-300" },
   UPDATED: { label: "Modification", chip: "border-amber-400/30 text-amber-300" },
   DELETED: { label: "Suppression", chip: "border-rose-500/40 text-rose-300" },
+  STOCK: { label: "Stock", chip: "border-emerald-400/30 text-emerald-300" },
   LOGIN: { label: "Connexion", chip: "border-white/15 text-mute" },
   TEAM: { label: "Équipe", chip: "border-white/15 text-cream/80" },
   CATALOG: { label: "Configuration", chip: "border-gold-500/40 text-gold-300" },
@@ -40,7 +41,7 @@ function Journal() {
     `query($limit: Int) { events(limit: $limit) { id orderId orderCode pointName actorName action message createdAt } }`,
     { limit },
   );
-  const GROUPS: Record<string, string[]> = { orders: ["CREATED", "VALIDATED", "REJECTED", "ACCEPTED", "SHIPPED", "RECEIVED", "UPDATED", "DELETED"], logins: ["LOGIN"], config: ["TEAM", "CATALOG"] };
+  const GROUPS: Record<string, string[]> = { orders: ["CREATED", "VALIDATED", "REJECTED", "ACCEPTED", "SHIPPED", "RECEIVED", "UPDATED", "DELETED"], logins: ["LOGIN"], config: ["TEAM", "CATALOG", "STOCK"] };
   const events = (data?.events ?? []).filter((e) => !group || GROUPS[group].includes(e.action));
   const days = [...new Set(events.map((e) => fmtDate(e.createdAt)))];
 

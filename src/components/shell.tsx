@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Castle, LayoutDashboard, ShoppingBasket, ClipboardList, ChefHat, Users, BookOpen, Building2,
-  ScrollText, UserRound, Radio, Search, Bell, BellOff, Plus, LogOut, Menu, AlarmClock, BellRing,
+  ScrollText, UserRound, Radio, Warehouse, Search, Bell, BellOff, Plus, LogOut, Menu, AlarmClock, BellRing,
 } from "lucide-react";
 import { useApp, type Me } from "./app-context";
 import { useQuery } from "@/lib/client";
@@ -26,6 +26,7 @@ const NAV: Nav[] = [
     badge: (c, r) => (r === "MANAGER" ? (c.EN_ATTENTE ?? 0) + (c.EN_LIVRAISON ?? 0) : r === "KITCHEN" ? (c.VALIDEE ?? 0) : 0),
   },
   { group: "Commandes", href: "/production", label: "Production", icon: ChefHat, roles: ["KITCHEN", "ADMIN"] },
+  { group: "Commandes", href: "/stock", label: "Stock & factures", icon: Warehouse, roles: ["KITCHEN", "ADMIN"] },
   { group: "Gestion", href: "/equipe", label: "Équipe", icon: Users, roles: ["ADMIN", "MANAGER"] },
   { group: "Gestion", href: "/catalogue", label: "Catalogue", icon: BookOpen, roles: ["ADMIN", "MANAGER"] },
   { group: "Gestion", href: "/structure", label: "Structure", icon: Building2, roles: ["ADMIN"] },

@@ -128,3 +128,67 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL
 -- et si la cuisine avait le droit de voir la commande concernée.
 ALTER TABLE order_events ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL;
 ALTER TABLE order_events ADD COLUMN IF NOT EXISTS kitchen BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- ───────── Stock de la Cuisine Centrale ─────────
+-- Article de stock : matière première (escalope…) ou produit fini. `article_id` relie un produit fini au catalogue :
+-- quand une commande part en livraison, la quantité livrée est retirée du stock automatiquement.
+CREATE TABLE IF NOT EXISTS stock_items (
+  id         SERIAL PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  unit       TEXT NOT NULL DEFAULT 'kg',
+  article_id INTEGER UNIQUE REFERENCES articles(id) ON DELETE SET NULL,
+  quantity   NUMERIC(14,3) NOT NULL DEFAULT 0,
+  min_qty    NUMERIC(14,3) NOT NULL DEFAULT 0,
+  avg_cost   NUMERIC(14,3) NOT NULL DEFAULT 0,   -- coût moyen pondéré, par unité
+  last_price NUMERIC(14,3),
+  active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Facture d'achat : chaque ligne fait entrer la quantité en stock.
+CREATE TABLE IF NOT EXISTS invoices (
+  id           SERIAL PRIMARY KEY,
+  number       TEXT NOT NULL,
+  supplier     TEXT NOT NULL,
+  invoice_date DATE NOT NULL,
+  note         TEXT,
+  total        NUMERIC(14,3) NOT NULL DEFAULT 0,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (supplier, number)
+);
+CREATE TABLE IF NOT EXISTS invoice_lines (
+  id            SERIAL PRIMARY KEY,
+  invoice_id    INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  stock_item_id INTEGER NOT NULL REFERENCES stock_items(id),
+  qty           NUMERIC(14,3) NOT NULL CHECK (qty > 0),
+  unit_price    NUMERIC(14,3) NOT NULL CHECK (unit_price >= 0)
+);
+CREATE INDEX IF NOT EXISTS invoices_date_idx ON invoices (invoice_date DESC);
+
+-- Recette de transformation : 1 unité de l'article d'entrée donne `ratio` unités de l'article de sortie.
+CREATE TABLE IF NOT EXISTS recipes (
+  id             SERIAL PRIMARY KEY,
+  input_item_id  INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  output_item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  ratio          NUMERIC(14,3) NOT NULL CHECK (ratio > 0),
+  UNIQUE (input_item_id, output_item_id),
+  CHECK (input_item_id <> output_item_id)
+);
+
+-- Journal du stock : toute entrée ou sortie, avec le solde après mouvement.
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id            SERIAL PRIMARY KEY,
+  stock_item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('FACTURE', 'ANNULATION', 'TRANSFO_SORTIE', 'TRANSFO_ENTREE', 'LIVRAISON', 'INVENTAIRE')),
+  qty           NUMERIC(14,3) NOT NULL,           -- signé : + entrée, − sortie
+  balance_after NUMERIC(14,3) NOT NULL,
+  unit_cost     NUMERIC(14,3),
+  move_date     DATE NOT NULL,
+  invoice_id    INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+  order_id      INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  note          TEXT,
+  actor_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS stock_movements_item_idx ON stock_movements (stock_item_id, id DESC);

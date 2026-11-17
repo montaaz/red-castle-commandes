@@ -62,6 +62,8 @@ const cleanup = async () => {
   await sql(`DELETE FROM orders WHERE created_by = ANY($1)`, [ids]);
   await sql(`UPDATE orders SET validated_by = NULL WHERE validated_by = ANY($1)`, [ids]);
   await sql(`DELETE FROM users WHERE id = ANY($1)`, [ids]);
+  await sql(`DELETE FROM invoices WHERE supplier LIKE 'ZZ-TEST-%'`).catch(() => {});
+  await sql(`DELETE FROM stock_items WHERE name LIKE 'ZZ-TEST-%'`).catch(() => {});
   await sql(`DELETE FROM articles WHERE name LIKE 'ZZ-TEST-%'`);
 };
 await cleanup();
@@ -116,7 +118,8 @@ try {
     ok(denied(await gql(c, "{ users { id username } }")), `${who} : liste des comptes refusée`);
     ok(denied(await gql(c, "{ dashboard { kpis { ordersToday } } }")), `${who} : tableau de bord refusé`);
     ok(denied(await gql(c, "{ events { id message } }")), `${who} : traçabilité refusée`);
-    ok(denied(await gql(c, "{ articles { id } }")), `${who} : gestion du catalogue refusée`);
+    ok(denied(await gql(c, `mutation { saveArticle(input: { kind: "PRODUIT", category: "T", name: "ZZ-TEST-x", unit: "u", sizes: [], icon: "x" }) { id } }`)), `${who} : modification du catalogue refusée`);
+    if (who === "employé") ok(denied(await gql(c, "{ stockItems { id } invoices { id } }")), "employé : stock et factures refusés");
     ok(denied(await gql(c, `mutation { saveUser(input: { fullName: "X", username: "test.intrus", password: "motdepasse9", role: "ADMIN" }) { id } }`)), `${who} : création de compte refusée`);
     ok(denied(await gql(c, `mutation { setDeadline(pointId: ${pA.id}, time: "23:59") { id } }`)), `${who} : heure limite refusée`);
     ok(denied(await gql(c, `mutation { savePoint(input: { id: ${pA.id}, name: "Piraté", orderDeadline: "10:00" }) { id } }`)), `${who} : structure refusée`);
@@ -306,6 +309,39 @@ try {
   // changer de mot de passe efface le visage enregistré
   await gql(C.emp, `mutation { changePassword(current: "${PW}", next: "${PW}-emp") }`);
   ok((await sql(`SELECT face_descriptor FROM users WHERE id = $1`, [ids.emp]))[0].face_descriptor == null, "changer de mot de passe efface le visage enregistré");
+
+  // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
+  group("Stock, factures et transformations");
+  ok(denied(await gql(C.mgrA, "{ stockItems { id } }")), "manager : stock de la cuisine refusé");
+  const mkItem = async (name, unit, articleId = null) => (await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { id } }`, { i: { name, unit, articleId } })).data?.saveStockItem.id;
+  const sRaw = await mkItem("ZZ-TEST-escalope", "kg"), sFin = await mkItem("ZZ-TEST-brochette", "pièce", a1.id);
+  ok(!!sRaw && !!sFin, "cuisine : création d'articles de stock");
+  const sInv = (n, qty, price) => gql(C.kitchen, `mutation($i: InvoiceInput!) { saveInvoice(input: $i) { id total } }`, { i: { number: n, supplier: "ZZ-TEST-fournisseur", date: "2026-11-10", lines: [{ stockItemId: sRaw, qty, unitPrice: price }] } });
+  const sF1 = await sInv("T-1", 10, 20);
+  ok(sF1.data?.saveInvoice.total === 200, "facture : total calculé (10 kg × 20 DT)");
+  ok((await sInv("T-1", 1, 1)).error != null, "facture en double (même fournisseur, même numéro) refusée");
+  await sInv("T-2", 10, 30);
+  const sQty = async (id) => (await gql(C.kitchen, "{ stockItems { id quantity avgCost value } }")).data.stockItems.find((x) => x.id === id);
+  ok((await sQty(sRaw)).quantity === 20 && (await sQty(sRaw)).avgCost === 25, "facture : stock +20 kg et coût moyen pondéré 25 DT");
+  ok((await sInv("T-3", -5, 1)).error != null && (await gql(C.kitchen, `mutation($i: InvoiceInput!) { saveInvoice(input: $i) { id } }`, { i: { number: "T-4", supplier: "x", date: "2026-02-30", lines: [{ stockItemId: sRaw, qty: 1, unitPrice: 1 }] } })).error != null, "facture : quantité négative et date impossible refusées");
+  const sRec = (await gql(C.kitchen, `mutation { saveRecipe(inputItemId: ${sRaw}, outputItemId: ${sFin}, ratio: 12) { id } }`)).data?.saveRecipe.id;
+  ok((await gql(C.kitchen, `mutation { transformStock(recipeId: ${sRec}, inputQty: 500, outputQty: 10, date: "2026-11-11") }`)).code === "CONFLICT", "transformation : refusée si la matière manque");
+  ok((await gql(C.kitchen, `mutation { transformStock(recipeId: ${sRec}, inputQty: 4, outputQty: 50, date: "2026-11-11") }`)).data?.transformStock === true, "transformation : 4 kg → 50 brochettes");
+  ok((await sQty(sRaw)).quantity === 16 && (await sQty(sFin)).quantity === 50 && (await sQty(sFin)).avgCost === 2, "transformation : stocks mis à jour, prix de revient 2 DT la brochette");
+  const sTwo = await Promise.all([1, 2].map(() => gql(C.kitchen, `mutation { transformStock(recipeId: ${sRec}, inputQty: 10, outputQty: 100, date: "2026-11-11") }`)));
+  ok(sTwo.filter((r) => r.data).length === 1 && (await sQty(sRaw)).quantity === 6, "deux transformations simultanées : le stock ne passe pas sous zéro");
+  // livraison → sortie de stock automatique
+  const sOrd = (await gql(C.mgrA, `mutation($i: [OrderItemInput!]!) { createOrder(input: { kind: "PRODUIT", departmentId: ${deptA.id}, items: $i }) { id } }`, { i: [{ articleId: a1.id, qty: 30 }] })).data?.createOrder;
+  await gql(C.kitchen, `mutation { acceptOrder(id: ${sOrd.id}) { id } }`);
+  await gql(C.kitchen, `mutation { shipOrder(id: ${sOrd.id}) { id } }`);
+  ok((await sQty(sFin)).quantity === 120, "livraison d'une commande : 30 brochettes sorties du stock automatiquement", String((await sQty(sFin)).quantity));
+  ok((await gql(C.kitchen, `mutation { deleteInvoice(id: ${sF1.data.saveInvoice.id}) }`)).code === "CONFLICT", "annulation de facture refusée si la marchandise est déjà consommée");
+  ok((await gql(C.kitchen, `mutation { adjustStock(itemId: ${sRaw}, quantity: 5.5, note: "test") { quantity } }`)).data?.adjustStock.quantity === 5.5, "inventaire : quantité corrigée");
+  const sMv = (await gql(C.kitchen, `{ stockMovements(itemId: ${sFin}) { kind qty balanceAfter } }`)).data.stockMovements;
+  ok(sMv[0].kind === "LIVRAISON" && sMv[0].qty === -30 && sMv[0].balanceAfter === 120, "journal du stock : chaque mouvement avec son solde");
+  await gql(C.admin, `mutation { deleteOrder(id: ${sOrd.id}) }`);
+  await sql(`DELETE FROM invoices WHERE supplier LIKE 'ZZ-TEST-%'`);
+  await sql(`DELETE FROM stock_items WHERE name LIKE 'ZZ-TEST-%'`);
 
   // ───────────────────────── 8. charge ─────────────────────────
   if (LOAD) {

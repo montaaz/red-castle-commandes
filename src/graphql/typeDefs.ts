@@ -303,6 +303,83 @@ export const typeDefs = /* GraphQL */ `
     active: Boolean
   }
 
+  type StockItem {
+    id: Int!
+    name: String!
+    unit: String!
+    articleId: Int
+    articleName: String
+    quantity: Float!
+    minQty: Float!
+    avgCost: Float!
+    lastPrice: Float
+    value: Float!
+    low: Boolean!
+    active: Boolean!
+  }
+  type Recipe {
+    id: Int!
+    inputItemId: Int!
+    inputName: String!
+    inputUnit: String!
+    inputQty: Float!
+    inputCost: Float!
+    outputItemId: Int!
+    outputName: String!
+    outputUnit: String!
+    ratio: Float!
+  }
+  type InvoiceLine {
+    id: Int!
+    stockItemId: Int!
+    name: String!
+    unit: String!
+    qty: Float!
+    unitPrice: Float!
+  }
+  type Invoice {
+    id: Int!
+    number: String!
+    supplier: String!
+    date: String!
+    note: String
+    total: Float!
+    createdByName: String
+    lines: [InvoiceLine!]!
+  }
+  type StockMovement {
+    id: Int!
+    name: String!
+    unit: String!
+    kind: String!
+    qty: Float!
+    balanceAfter: Float!
+    unitCost: Float
+    date: String!
+    note: String
+    actorName: String
+  }
+  input StockItemInput {
+    id: Int
+    name: String!
+    unit: String!
+    minQty: Float
+    articleId: Int
+    active: Boolean
+  }
+  input InvoiceLineInput {
+    stockItemId: Int!
+    qty: Float!
+    unitPrice: Float!
+  }
+  input InvoiceInput {
+    number: String!
+    supplier: String!
+    date: String!
+    note: String
+    lines: [InvoiceLineInput!]!
+  }
+
   type Query {
     me: User
     points: [Point!]!
@@ -317,6 +394,11 @@ export const typeDefs = /* GraphQL */ `
     dashboard(dates: [String!]): Dashboard!
     production: [ProductionLine!]!
     insights: [Insight!]!
+    "Stock de la Cuisine Centrale (cuisine et direction)."
+    stockItems: [StockItem!]!
+    recipes: [Recipe!]!
+    invoices(from: String, to: String, limit: Int): [Invoice!]!
+    stockMovements(itemId: Int, limit: Int): [StockMovement!]!
     events(limit: Int, pointId: Int, dates: [String!]): [Event!]!
   }
 
@@ -331,6 +413,18 @@ export const typeDefs = /* GraphQL */ `
     updateOrder(id: Int!, items: [ItemQtyInput!]!, note: String): Order!
     "Supprime définitivement une commande ; son contenu reste écrit dans le journal."
     deleteOrder(id: Int!): Boolean!
+
+    saveStockItem(input: StockItemInput!): StockItem!
+    "Facture d'achat : fait entrer les quantités en stock et met à jour le coût moyen."
+    saveInvoice(input: InvoiceInput!): Invoice!
+    "Annule une facture : les quantités ressortent du stock."
+    deleteInvoice(id: Int!): Boolean!
+    saveRecipe(inputItemId: Int!, outputItemId: Int!, ratio: Float!): Recipe!
+    deleteRecipe(id: Int!): Boolean!
+    "Transformation : consomme l'article d'entrée, produit l'article de sortie (quantité réelle obtenue)."
+    transformStock(recipeId: Int!, inputQty: Float!, outputQty: Float!, date: String!, note: String): Boolean!
+    "Inventaire : remplace la quantité en stock par la quantité comptée."
+    adjustStock(itemId: Int!, quantity: Float!, note: String): StockItem!
 
     saveUser(input: UserInput!): User!
     changePassword(current: String!, next: String!): Boolean!

@@ -13,3 +13,4 @@ certs
 backups
 !.env.example
 .vercel
+.sentry-native

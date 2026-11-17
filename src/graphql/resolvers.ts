@@ -180,6 +180,7 @@ function eventVisible(ev: LiveEvent, u: SessionUser): boolean {
   if (u.role === "ADMIN") return true;
   // configuration : globale (catalogue, sans point) pour tous ; propre à un restaurant pour ce restaurant seulement
   if (ev.action === "CATALOG") return ev.pointId == null || (u.role !== "KITCHEN" && ev.pointId === u.pointId);
+  if (ev.action === "STOCK") return u.role === "KITCHEN";
   if (ev.action === "DELETED") {
     if (u.role === "KITCHEN") return ev.kitchen === true; // seulement si la cuisine voyait déjà cette commande
     if (u.role === "MANAGER") return ev.pointId === u.pointId;
@@ -197,6 +198,66 @@ async function faceTarget(u: SessionUser, userId: number): Promise<Row> {
   if (t.id === u.id || u.role === "ADMIN") return t;
   if (u.role === "MANAGER" && t.role === "EMPLOYEE" && t.point_id === u.pointId) return t;
   throw fail("Accès refusé.", "FORBIDDEN");
+}
+
+// ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
+const STOCK_SELECT = `
+  SELECT s.id, s.name, s.unit, s.article_id AS "articleId", a.name AS "articleName", s.quantity, s.min_qty AS "minQty",
+         s.avg_cost AS "avgCost", s.last_price AS "lastPrice", round(greatest(s.quantity, 0) * s.avg_cost, 3) AS value,
+         (s.active AND s.quantity <= s.min_qty) AS low, s.active
+  FROM stock_items s LEFT JOIN articles a ON a.id = s.article_id`;
+const RECIPE_SELECT = `
+  SELECT r.id, r.ratio, i.id AS "inputItemId", i.name AS "inputName", i.unit AS "inputUnit", i.quantity AS "inputQty", i.avg_cost AS "inputCost",
+         o.id AS "outputItemId", o.name AS "outputName", o.unit AS "outputUnit"
+  FROM recipes r JOIN stock_items i ON i.id = r.input_item_id JOIN stock_items o ON o.id = r.output_item_id`;
+
+function cleanNum(v: unknown, max: number, label: string, allowZero = false): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > max || (!allowZero && v === 0)) throw fail(`${label} invalide.`);
+  return Math.round(v * 1000) / 1000;
+}
+function oneDate(v: unknown): string {
+  const d = cleanDates([v])?.[0];
+  if (!d) throw fail("Date invalide.");
+  return d;
+}
+
+/**
+ * Entrée (+) ou sortie (−) de stock, dans la transaction en cours. La ligne de stock est verrouillée ;
+ * une entrée avec un coût met à jour le coût moyen pondéré. Renvoie le solde après mouvement.
+ */
+async function moveStock(t: Tx, m: { itemId: number; qty: number; kind: string; date?: string; unitCost?: number | null; invoiceId?: number; orderId?: number; note?: string | null; actorId: number; allowNegative?: boolean }) {
+  const it = await t.q1<Row>(`SELECT id, name, unit, quantity, avg_cost FROM stock_items WHERE id = $1 FOR UPDATE`, [m.itemId]);
+  if (!it) throw fail("Article de stock introuvable.", "NOT_FOUND");
+  const after = Math.round((it.quantity + m.qty) * 1000) / 1000;
+  if (after < 0 && !m.allowNegative) throw fail(`Stock insuffisant pour « ${it.name} » : ${fmtQty(it.quantity)} ${it.unit} disponible.`, "CONFLICT");
+  let avg = it.avg_cost;
+  if (m.qty > 0 && m.unitCost != null) {
+    const base = Math.max(it.quantity, 0);
+    avg = Math.round(((base * it.avg_cost + m.qty * m.unitCost) / (base + m.qty)) * 1000) / 1000;
+  }
+  await t.q(`UPDATE stock_items SET quantity = $2, avg_cost = $3 WHERE id = $1`, [it.id, after, avg]);
+  await t.q(
+    `INSERT INTO stock_movements (stock_item_id, kind, qty, balance_after, unit_cost, move_date, invoice_id, order_id, note, actor_id)
+     VALUES ($1,$2,$3,$4,$5, coalesce($6::date, (now() AT TIME ZONE $11)::date), $7,$8,$9,$10)`,
+    [it.id, m.kind, m.qty, after, m.unitCost ?? (m.qty < 0 ? it.avg_cost : null), m.date ?? null, m.invoiceId ?? null, m.orderId ?? null, m.note ?? null, m.actorId, TZ],
+  );
+  return { ...it, after };
+}
+
+async function invoiceRows(where: string, params: unknown[], tail = "", db: Pick<Tx, "q"> = { q }) {
+  const inv = await db.q<Row>(
+    `SELECT v.id, v.number, v.supplier, to_char(v.invoice_date, 'YYYY-MM-DD') AS date, v.note, v.total, u.full_name AS "createdByName"
+     FROM invoices v LEFT JOIN users u ON u.id = v.created_by WHERE ${where} ${tail}`,
+    params,
+  );
+  if (!inv.length) return inv;
+  const lines = await db.q<Row>(
+    `SELECT l.id, l.invoice_id AS "invoiceId", l.stock_item_id AS "stockItemId", s.name, s.unit, l.qty, l.unit_price AS "unitPrice"
+     FROM invoice_lines l JOIN stock_items s ON s.id = l.stock_item_id WHERE l.invoice_id = ANY($1::int[]) ORDER BY l.id`,
+    [inv.map((v) => v.id)],
+  );
+  for (const v of inv) v.lines = lines.filter((l) => l.invoiceId === v.id);
+  return inv;
 }
 
 const DEPT_SELECT = `
@@ -254,7 +315,7 @@ export const resolvers = {
     },
 
     articles: async (_: unknown, __: unknown, ctx: Ctx) => {
-      need(ctx, "ADMIN", "MANAGER");
+      need(ctx, "ADMIN", "MANAGER", "KITCHEN"); // la cuisine lit le catalogue pour relier ses articles de stock
       return q(`${ARTICLE_SELECT} ORDER BY a.kind DESC, a.category, a.name`);
     },
 
@@ -544,6 +605,32 @@ export const resolvers = {
       return out.sort((a, b) => rank[a.level] - rank[b.level]);
     },
 
+    stockItems: async (_: unknown, __: unknown, ctx: Ctx) => {
+      need(ctx, "KITCHEN", "ADMIN");
+      return q(`${STOCK_SELECT} ORDER BY s.active DESC, s.name`);
+    },
+    recipes: async (_: unknown, __: unknown, ctx: Ctx) => {
+      need(ctx, "KITCHEN", "ADMIN");
+      return q(`${RECIPE_SELECT} ORDER BY i.name, o.name`);
+    },
+    invoices: async (_: unknown, a: { from?: string; to?: string; limit?: number }, ctx: Ctx) => {
+      need(ctx, "KITCHEN", "ADMIN");
+      const from = a.from ? oneDate(a.from) : null, to = a.to ? oneDate(a.to) : null;
+      const limit = Math.min(Math.max(a.limit ?? 100, 1), 300);
+      return invoiceRows(`($1::date IS NULL OR v.invoice_date >= $1) AND ($2::date IS NULL OR v.invoice_date <= $2)`, [from, to], `ORDER BY v.invoice_date DESC, v.id DESC LIMIT ${limit}`);
+    },
+    stockMovements: async (_: unknown, a: { itemId?: number; limit?: number }, ctx: Ctx) => {
+      need(ctx, "KITCHEN", "ADMIN");
+      const limit = Math.min(Math.max(a.limit ?? 100, 1), 300);
+      return q(
+        `SELECT m.id, s.name, s.unit, m.kind, m.qty, m.balance_after AS "balanceAfter", m.unit_cost AS "unitCost",
+                to_char(m.move_date, 'YYYY-MM-DD') AS date, m.note, u.full_name AS "actorName"
+         FROM stock_movements m JOIN stock_items s ON s.id = m.stock_item_id LEFT JOIN users u ON u.id = m.actor_id
+         WHERE ($1::int IS NULL OR m.stock_item_id = $1) ORDER BY m.id DESC LIMIT ${limit}`,
+        [a.itemId ?? null],
+      );
+    },
+
     events: async (_: unknown, a: { limit?: number; pointId?: number; dates?: string[] }, ctx: Ctx) => {
       const u = need(ctx, "ADMIN", "MANAGER");
       const limit = Math.min(Math.max(a.limit ?? 50, 1), 300);
@@ -698,6 +785,15 @@ export const resolvers = {
       return tx(async (t) => {
         const o = await lockOrder(t, u, a.id, "ACCEPTEE");
         await t.q(`UPDATE orders SET status = 'EN_LIVRAISON', shipped_by = $2, shipped_at = now(), updated_at = now() WHERE id = $1`, [o.id, u.id]);
+        // Sortie de stock automatique pour les articles suivis. On n'empêche jamais une livraison réelle :
+        // si le stock théorique passe sous zéro, il apparaît en rouge et un inventaire le corrige.
+        const out = await t.q<Row>(
+          `SELECT s.id, sum(coalesce(i.qty_validated, i.qty_requested)) AS qty
+           FROM order_items i JOIN stock_items s ON s.article_id = i.article_id AND s.active
+           WHERE i.order_id = $1 GROUP BY s.id ORDER BY s.id`,
+          [o.id],
+        );
+        for (const r of out) if (r.qty > 0) await moveStock(t, { itemId: r.id, qty: -r.qty, kind: "LIVRAISON", orderId: o.id, note: `Commande ${o.code}`, actorId: u.id, allowNegative: true });
         await logEvent(t, { orderId: o.id, pointId: o.point_id, actorId: u.id, action: "SHIPPED", message: `Commande ${o.code} partie en livraison (bon de livraison édité)` });
         return one(t, o.id);
       });
@@ -801,6 +897,137 @@ export const resolvers = {
           message: `Commande ${o.code} supprimée par ${u.fullName} — ${o.dept}, passée par ${o.author}, statut « ${o.status} » — contenu : ${summary}`,
         });
         return true;
+      });
+    },
+
+    // ── stock de la Cuisine Centrale ──
+    saveStockItem: async (_: unknown, { input }: { input: Row }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const name = cleanText(input.name, 80, "Le nom")!;
+      const unit = cleanText(input.unit, 20, "L'unité")!;
+      const minQty = input.minQty == null ? 0 : cleanNum(input.minQty, 1e7, "Le seuil d'alerte", true);
+      return friendly(
+        () =>
+          tx(async (t) => {
+            let id: number = input.id;
+            if (input.articleId && !(await t.q1(`SELECT 1 FROM articles WHERE id = $1`, [input.articleId]))) throw fail("Article du catalogue introuvable.");
+            if (id) {
+              const r = await t.q(`UPDATE stock_items SET name=$2, unit=$3, min_qty=$4, article_id=$5, active=coalesce($6, active) WHERE id=$1 RETURNING id`, [id, name, unit, minQty, input.articleId ?? null, input.active ?? null]);
+              if (!r.length) throw fail("Article de stock introuvable.", "NOT_FOUND");
+            } else {
+              id = (await t.q1<Row>(`INSERT INTO stock_items (name, unit, min_qty, article_id) VALUES ($1,$2,$3,$4) RETURNING id`, [name, unit, minQty, input.articleId ?? null]))!.id;
+            }
+            await logEvent(t, { actorId: u.id, action: "STOCK", message: `Stock : article « ${name} » ${input.id ? "modifié" : "créé"}` });
+            return t.q1(`${STOCK_SELECT} WHERE s.id = $1`, [id]);
+          }),
+        "Un article de stock porte déjà ce nom, ou cet article du catalogue est déjà relié à un autre.",
+      );
+    },
+
+    saveInvoice: async (_: unknown, { input }: { input: Row }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const number = cleanText(input.number, 40, "Le numéro de facture")!;
+      const supplier = cleanText(input.supplier, 80, "Le fournisseur")!;
+      const note = cleanText(input.note, 300, "La note", false);
+      const date = oneDate(input.date);
+      const lines = (input.lines as Row[]).map((l) => ({ itemId: l.stockItemId as number, qty: cleanNum(l.qty, 1e6, "Quantité"), price: cleanNum(l.unitPrice, 1e6, "Prix unitaire", true) }));
+      if (!lines.length) throw fail("Ajoutez au moins une ligne à la facture.");
+      if (lines.length > 100) throw fail("Trop de lignes sur une facture.");
+      const total = Math.round(lines.reduce((n, l) => n + l.qty * l.price, 0) * 1000) / 1000;
+      return friendly(
+        () =>
+          tx(async (t) => {
+            const v = await t.q1<Row>(`INSERT INTO invoices (number, supplier, invoice_date, note, total, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [number, supplier, date, note, total, u.id]);
+            for (const l of lines.sort((a, b) => a.itemId - b.itemId)) {
+              await t.q(`INSERT INTO invoice_lines (invoice_id, stock_item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`, [v!.id, l.itemId, l.qty, l.price]);
+              await moveStock(t, { itemId: l.itemId, qty: l.qty, kind: "FACTURE", date, unitCost: l.price, invoiceId: v!.id, note: `Facture ${number} — ${supplier}`, actorId: u.id });
+              await t.q(`UPDATE stock_items SET last_price = $2 WHERE id = $1`, [l.itemId, l.price]);
+            }
+            await logEvent(t, { actorId: u.id, action: "STOCK", message: `Facture ${number} (${supplier}) du ${date} saisie par ${u.fullName} — ${lines.length} ligne${lines.length > 1 ? "s" : ""}, total ${fmtQty(total)} DT` });
+            return (await invoiceRows(`v.id = $1`, [v!.id], "", t))[0];
+          }),
+        "Cette facture (même fournisseur, même numéro) est déjà saisie.",
+      );
+    },
+
+    deleteInvoice: async (_: unknown, a: { id: number }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      return tx(async (t) => {
+        const v = await t.q1<Row>(`SELECT id, number, supplier FROM invoices WHERE id = $1 FOR UPDATE`, [a.id]);
+        if (!v) throw fail("Facture introuvable.", "NOT_FOUND");
+        const lines = await t.q<Row>(`SELECT stock_item_id, qty FROM invoice_lines WHERE invoice_id = $1 ORDER BY stock_item_id`, [v.id]);
+        // refusé si la marchandise a déjà été consommée : le stock ne peut pas devenir négatif par une annulation
+        for (const l of lines) await moveStock(t, { itemId: l.stock_item_id, qty: -l.qty, kind: "ANNULATION", note: `Annulation facture ${v.number} — ${v.supplier}`, actorId: u.id });
+        await t.q(`DELETE FROM invoices WHERE id = $1`, [v.id]);
+        await logEvent(t, { actorId: u.id, action: "STOCK", message: `Facture ${v.number} (${v.supplier}) annulée par ${u.fullName} — quantités retirées du stock` });
+        return true;
+      });
+    },
+
+    saveRecipe: async (_: unknown, a: { inputItemId: number; outputItemId: number; ratio: number }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const ratio = cleanNum(a.ratio, 1e5, "Le rendement");
+      if (a.inputItemId === a.outputItemId) throw fail("L'article d'entrée et l'article obtenu doivent être différents.");
+      return tx(async (t) => {
+        const both = await t.q<Row>(`SELECT id, name, unit FROM stock_items WHERE id = ANY($1::int[])`, [[a.inputItemId, a.outputItemId]]);
+        if (both.length !== 2) throw fail("Article de stock introuvable.", "NOT_FOUND");
+        const r = await t.q1<Row>(
+          `INSERT INTO recipes (input_item_id, output_item_id, ratio) VALUES ($1,$2,$3)
+           ON CONFLICT (input_item_id, output_item_id) DO UPDATE SET ratio = EXCLUDED.ratio RETURNING id`,
+          [a.inputItemId, a.outputItemId, ratio],
+        );
+        const i = both.find((x) => x.id === a.inputItemId)!, o = both.find((x) => x.id === a.outputItemId)!;
+        await logEvent(t, { actorId: u.id, action: "STOCK", message: `Recette : 1 ${i.unit} de ${i.name} → ${fmtQty(ratio)} ${o.unit} de ${o.name}` });
+        return t.q1(`${RECIPE_SELECT} WHERE r.id = $1`, [r!.id]);
+      });
+    },
+
+    deleteRecipe: async (_: unknown, a: { id: number }, ctx: Ctx) => {
+      need(ctx, "KITCHEN", "ADMIN");
+      await q(`DELETE FROM recipes WHERE id = $1`, [a.id]);
+      return true;
+    },
+
+    transformStock: async (_: unknown, a: { recipeId: number; inputQty: number; outputQty: number; date: string; note?: string | null }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const inQty = cleanNum(a.inputQty, 1e6, "Quantité utilisée");
+      const outQty = cleanNum(a.outputQty, 1e7, "Quantité obtenue");
+      const date = oneDate(a.date);
+      const note = cleanText(a.note, 200, "La note", false);
+      return tx(async (t) => {
+        const r = await t.q1<Row>(`${RECIPE_SELECT} WHERE r.id = $1`, [a.recipeId]);
+        if (!r) throw fail("Recette introuvable.", "NOT_FOUND");
+        const label = `${fmtQty(inQty)} ${r.inputUnit} de ${r.inputName} → ${fmtQty(outQty)} ${r.outputUnit} de ${r.outputName}`;
+        // verrous toujours pris dans l'ordre des identifiants (pas d'interblocage entre deux transformations croisées)
+        const first = r.inputItemId < r.outputItemId;
+        const consume = () => moveStock(t, { itemId: r.inputItemId, qty: -inQty, kind: "TRANSFO_SORTIE", date, note: note ?? label, actorId: u.id });
+        let used: Row;
+        if (first) used = await consume();
+        else {
+          await t.q(`SELECT 1 FROM stock_items WHERE id = $1 FOR UPDATE`, [r.outputItemId]);
+          used = await consume();
+        }
+        // prix de revient : le coût de la matière consommée est réparti sur la quantité obtenue
+        const cost = Math.round(((inQty * used.avg_cost) / outQty) * 1000) / 1000;
+        await moveStock(t, { itemId: r.outputItemId, qty: outQty, kind: "TRANSFO_ENTREE", date, unitCost: cost, note: note ?? label, actorId: u.id });
+        await logEvent(t, { actorId: u.id, action: "STOCK", message: `Transformation par ${u.fullName} : ${label} (prix de revient ${fmtQty(cost)} DT / ${r.outputUnit})` });
+        return true;
+      });
+    },
+
+    adjustStock: async (_: unknown, a: { itemId: number; quantity: number; note?: string | null }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const target = cleanNum(a.quantity, 1e7, "Quantité comptée", true);
+      const note = cleanText(a.note, 200, "La note", false);
+      return tx(async (t) => {
+        const it = await t.q1<Row>(`SELECT id, name, unit, quantity FROM stock_items WHERE id = $1 FOR UPDATE`, [a.itemId]);
+        if (!it) throw fail("Article de stock introuvable.", "NOT_FOUND");
+        const diff = Math.round((target - it.quantity) * 1000) / 1000;
+        if (diff !== 0) {
+          await moveStock(t, { itemId: it.id, qty: diff, kind: "INVENTAIRE", note: note ?? "Inventaire", actorId: u.id, allowNegative: true });
+          await logEvent(t, { actorId: u.id, action: "STOCK", message: `Inventaire par ${u.fullName} : ${it.name} ${fmtQty(it.quantity)} → ${fmtQty(target)} ${it.unit}${note ? ` — ${note}` : ""}` });
+        }
+        return t.q1(`${STOCK_SELECT} WHERE s.id = $1`, [it.id]);
       });
     },
 
