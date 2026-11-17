@@ -1,11 +1,12 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { AlarmClock, ArrowLeft, CheckCircle2, History, Search, Send, Shirt, ShoppingBasket, Sparkles, Trash2 } from "lucide-react";
+import { AlarmClock, ArrowLeft, CheckCircle2, History, MessageSquareWarning, Search, Send, Shirt, ShoppingBasket, Sparkles, Trash2 } from "lucide-react";
 import { gql, useQuery } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { Empty, ErrorBox, Guard, Loading, Modal, PageHeader, Spinner, Stepper } from "@/components/ui";
 import { fmtCountdown, fmtQty } from "@/lib/format";
+import { ComplaintForm } from "@/components/complaints";
 
 type CatalogItem = { id: number; kind: string; category: string; name: string; unit: string; sizes: string[]; icon: string; maxQty: number | null; usualQty: number | null };
 type Kind = "VETEMENT" | "PRODUIT";
@@ -49,6 +50,7 @@ export default function CommanderPage() {
 function Commander() {
   const { me, toast, sound } = useApp();
   const [kind, setKind] = useState<Kind | null>(null);
+  const [complaining, setComplaining] = useState(false); // réclamation à la direction
   const [choiceOpen, setChoiceOpen] = useState(true);
   const [deptId, setDeptId] = useState<number | null>(me.departmentId);
   const [cart, setCart] = useState<Cart>({});
@@ -222,8 +224,13 @@ function Commander() {
   if (!kind) {
     return (
       <>
-        <PageHeader eyebrow={me.departmentName ?? me.pointName ?? ""} title="Passer une commande" />
+        <PageHeader eyebrow={me.departmentName ?? me.pointName ?? ""} title="Passer une commande">
+          <button className="btn-ghost" onClick={() => setComplaining(true)} title="Signaler un problème directement à la direction">
+          <MessageSquareWarning className="size-4 text-gold-300" /> Réclamation
+        </button>
+        </PageHeader>
         <KindChoice onPick={setKind} />
+        <ComplaintForm open={complaining} onClose={() => setComplaining(false)} />
         <Modal open={choiceOpen} onClose={() => setChoiceOpen(false)} title="Que souhaitez-vous commander ?" eyebrow="Nouvelle commande" size="lg">
           <KindChoice onPick={(k) => { setKind(k); setChoiceOpen(false); }} />
         </Modal>
@@ -289,10 +296,14 @@ function Commander() {
             <AlarmClock className="size-4" /> Heure limite {status.deadline} · {fmtCountdown(status.minutesLeft)}
           </span>
         )}
+        <button className="btn-ghost" onClick={() => setComplaining(true)} title="Signaler un problème directement à la direction">
+          <MessageSquareWarning className="size-4 text-gold-300" /> Réclamation
+        </button>
         <button className="btn-ghost" onClick={() => { setKind(null); setChoiceOpen(false); }}>
           <ArrowLeft className="size-4" /> Changer de type
         </button>
       </PageHeader>
+      <ComplaintForm open={complaining} onClose={() => setComplaining(false)} />
 
       {isManager && (
         <div className="mb-5 flex flex-wrap gap-2" role="radiogroup" aria-label="Département">

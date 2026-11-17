@@ -179,6 +179,8 @@ const USER_LIST_SELECT = USER_SELECT.replace(
 
 function eventVisible(ev: LiveEvent, u: SessionUser): boolean {
   if (u.role === "ADMIN") return true;
+  // réclamations : une affaire entre l'auteur et la direction
+  if (ev.action.startsWith("COMPLAINT")) return ev.targetUserId === u.id;
   // configuration : globale (catalogue, sans point) pour tous ; propre à un restaurant pour ce restaurant seulement
   if (ev.action === "CATALOG") return ev.pointId == null || (u.role !== "KITCHEN" && ev.pointId === u.pointId);
   if (ev.action === "STOCK") return u.role === "KITCHEN";
@@ -262,6 +264,23 @@ async function invoiceRows(where: string, params: unknown[], tail = "", db: Pick
   for (const v of inv) v.lines = lines.filter((l) => l.invoiceId === v.id);
   return inv;
 }
+
+// ───────────────────────── réclamations ─────────────────────────
+const COMPLAINT_CATEGORIES = ["LIVRAISON", "QUALITE", "QUANTITE", "MATERIEL", "EQUIPE", "AUTRE"];
+const COMPLAINT_SELECT = `
+  SELECT c.id, c.code, c.status, c.category, c.priority, c.subject, c.message, c.response,
+         c.author_id AS "authorId", a.full_name AS "authorName", a.role AS "authorRole",
+         p.name AS "pointName", d.name AS "departmentName", d.icon AS "departmentIcon",
+         c.order_id AS "orderId", o.code AS "orderCode",
+         r.full_name AS "answeredByName", c.answered_at AS "answeredAt", c.created_at AS "createdAt",
+         (c.status <> 'EN_ATTENTE' AND c.seen_at IS NULL) AS "unseen"
+  FROM complaints c
+  JOIN users a ON a.id = c.author_id
+  LEFT JOIN points p ON p.id = c.point_id
+  LEFT JOIN departments d ON d.id = c.department_id
+  LEFT JOIN orders o ON o.id = c.order_id
+  LEFT JOIN users r ON r.id = c.answered_by`;
+const complaint = async (t: Pick<Tx, "q1">, id: number) => (await t.q1<Row>(`${COMPLAINT_SELECT} WHERE c.id = $1`, [id]))!;
 
 const DEPT_SELECT = `
   SELECT d.id, d.point_id AS "pointId", p.name AS "pointName", d.name, d.icon, d.active
@@ -634,6 +653,28 @@ export const resolvers = {
       );
     },
 
+    complaints: async (_: unknown, a: { limit?: number }, ctx: Ctx) => {
+      const u = need(ctx);
+      const limit = Math.min(Math.max(a.limit ?? 200, 1), 500);
+      // à traiter d'abord (les urgentes en tête), puis les plus récentes
+      return q(
+        `${COMPLAINT_SELECT} WHERE ($1 OR c.author_id = $2)
+         ORDER BY (c.status = 'EN_ATTENTE') DESC, (c.status = 'EN_ATTENTE' AND c.priority = 'URGENTE') DESC, c.id DESC LIMIT ${limit}`,
+        [u.role === "ADMIN", u.id],
+      );
+    },
+
+    complaintCounts: async (_: unknown, __: unknown, ctx: Ctx) => {
+      const u = need(ctx);
+      const admin = u.role === "ADMIN";
+      return q1(
+        `SELECT count(*) FILTER (WHERE status = 'EN_ATTENTE' AND ($1 OR author_id = $2))::int AS pending,
+                count(*) FILTER (WHERE status <> 'EN_ATTENTE' AND seen_at IS NULL AND author_id = $2)::int AS unseen
+         FROM complaints`,
+        [admin, u.id],
+      );
+    },
+
     events: async (_: unknown, a: { limit?: number; pointId?: number; dates?: string[] }, ctx: Ctx) => {
       const u = need(ctx, "ADMIN", "MANAGER");
       const limit = Math.min(Math.max(a.limit ?? 50, 1), 300);
@@ -641,13 +682,82 @@ export const resolvers = {
       return q(
         `${EVENT_SELECT} WHERE ($1::int IS NULL OR e.point_id = $1)
            AND ($3::date[] IS NULL OR (e.created_at AT TIME ZONE $2)::date = ANY($3::date[]))
+           AND ($4 OR e.action NOT LIKE 'COMPLAINT%')
          ORDER BY e.id DESC LIMIT ${limit}`,
-        [pid, TZ, cleanDates(a.dates)],
+        [pid, TZ, cleanDates(a.dates), u.role === "ADMIN"],
       );
     },
   },
 
   Mutation: {
+    // ── réclamations : de n'importe quel profil vers la direction ──
+    createComplaint: async (_: unknown, { input }: { input: Row }, ctx: Ctx) => {
+      const u = need(ctx, "EMPLOYEE", "MANAGER", "KITCHEN");
+      if (!COMPLAINT_CATEGORIES.includes(input.category)) throw fail("Catégorie de réclamation inconnue.");
+      const priority = input.priority === "URGENTE" ? "URGENTE" : "NORMALE";
+      const subject = cleanText(input.subject, 120, "L'objet")!;
+      const message = cleanText(input.message, 1500, "Le détail de la réclamation")!;
+      if (message.length < 10) throw fail("Décrivez le problème en quelques mots de plus (10 caractères au moins).");
+      return tx(async (t) => {
+        const recent = await t.q1<{ n: number }>(`SELECT count(*)::int AS n FROM complaints WHERE author_id = $1 AND created_at > now() - interval '1 hour'`, [u.id]);
+        if (recent!.n >= 10) throw fail("Trop de réclamations envoyées en peu de temps. Réessayez plus tard.", "RATE_LIMITED");
+        let orderId: number | null = null;
+        if (input.orderId != null) {
+          // seulement une commande que ce profil a le droit de voir
+          const params: unknown[] = [];
+          const scope = orderScope(u, params);
+          params.push(input.orderId);
+          const o = await t.q1<{ id: number }>(`SELECT o.id FROM orders o WHERE ${scope} AND o.id = $${params.length}`, params);
+          if (!o) throw fail("Commande introuvable.");
+          orderId = o.id;
+        }
+        const c = await t.q1<Row>(
+          `INSERT INTO complaints (author_id, point_id, department_id, order_id, category, priority, subject, message)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, to_char(created_at AT TIME ZONE $9, 'YYMMDD') AS ymd`,
+          [u.id, u.pointId, u.departmentId, orderId, input.category, priority, subject, message, TZ],
+        );
+        const code = `REC-${c!.ymd}-${String(c!.id).padStart(4, "0")}`;
+        await t.q(`UPDATE complaints SET code = $2 WHERE id = $1`, [c!.id, code]);
+        await logEvent(t, { pointId: u.pointId, departmentId: u.departmentId, targetUserId: u.id, actorId: u.id, action: "COMPLAINT", message: `Réclamation ${code}${priority === "URGENTE" ? " (urgente)" : ""} de ${u.fullName} — ${subject}` });
+        return complaint(t, c!.id);
+      });
+    },
+
+    answerComplaint: async (_: unknown, a: { id: number; accept: boolean; response?: string | null }, ctx: Ctx) => {
+      const u = need(ctx, "ADMIN");
+      const response = cleanText(a.response, 800, "La réponse", !a.accept);
+      return tx(async (t) => {
+        const c = await t.q1<Row>(`SELECT id, code, status, author_id, point_id, department_id FROM complaints WHERE id = $1 FOR UPDATE`, [a.id]);
+        if (!c) throw fail("Réclamation introuvable.", "NOT_FOUND");
+        if (c.status !== "EN_ATTENTE") throw fail("Cette réclamation a déjà reçu une réponse.");
+        await t.q(`UPDATE complaints SET status = $2, response = $3, answered_by = $4, answered_at = now(), seen_at = NULL WHERE id = $1`, [c.id, a.accept ? "ACCEPTEE" : "REFUSEE", response, u.id]);
+        await logEvent(t, {
+          pointId: c.point_id, departmentId: c.department_id, targetUserId: c.author_id, actorId: u.id,
+          action: a.accept ? "COMPLAINT_ACCEPTED" : "COMPLAINT_REJECTED",
+          message: `Réclamation ${c.code} ${a.accept ? "acceptée" : "refusée"} par la direction${response ? ` — ${response.length > 140 ? `${response.slice(0, 140)}…` : response}` : ""}`,
+        });
+        return complaint(t, c.id);
+      });
+    },
+
+    cancelComplaint: async (_: unknown, a: { id: number }, ctx: Ctx) => {
+      const u = need(ctx, "EMPLOYEE", "MANAGER", "KITCHEN");
+      return tx(async (t) => {
+        const c = await t.q1<Row>(`SELECT id, code, status, point_id, department_id FROM complaints WHERE id = $1 AND author_id = $2 FOR UPDATE`, [a.id, u.id]);
+        if (!c) throw fail("Réclamation introuvable.", "NOT_FOUND");
+        if (c.status !== "EN_ATTENTE") throw fail("La direction a déjà répondu : cette réclamation ne peut plus être retirée.");
+        await t.q(`DELETE FROM complaints WHERE id = $1`, [c.id]);
+        await logEvent(t, { pointId: c.point_id, departmentId: c.department_id, targetUserId: u.id, actorId: u.id, action: "COMPLAINT_CANCELLED", message: `Réclamation ${c.code} retirée par ${u.fullName}` });
+        return true;
+      });
+    },
+
+    seeComplaints: async (_: unknown, __: unknown, ctx: Ctx) => {
+      const u = need(ctx);
+      const rows = await q(`UPDATE complaints SET seen_at = now() WHERE author_id = $1 AND status <> 'EN_ATTENTE' AND seen_at IS NULL RETURNING id`, [u.id]);
+      return rows.length;
+    },
+
     // ── 1. l'employé (ou le manager) passe la commande ──
     createOrder: async (_: unknown, { input }: { input: Row }, ctx: Ctx) => {
       const u = need(ctx, "EMPLOYEE", "MANAGER");

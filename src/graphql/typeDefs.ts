@@ -399,8 +399,51 @@ export const typeDefs = /* GraphQL */ `
     lines: [InvoiceLineInput!]!
   }
 
+  "Réclamation adressée à la direction."
+  type Complaint {
+    id: Int!
+    code: String!
+    status: String!
+    category: String!
+    priority: String!
+    subject: String!
+    message: String!
+    response: String
+    authorId: Int!
+    authorName: String!
+    authorRole: String!
+    pointName: String
+    departmentName: String
+    departmentIcon: String
+    orderId: Int
+    orderCode: String
+    answeredByName: String
+    answeredAt: DateTime
+    createdAt: DateTime!
+    "Réponse reçue mais pas encore lue par l'auteur."
+    unseen: Boolean!
+  }
+
+  type ComplaintCounts {
+    "Direction : toutes celles à traiter. Autres profils : les siennes encore sans réponse."
+    pending: Int!
+    "Réponses que l'auteur n'a pas encore lues."
+    unseen: Int!
+  }
+
+  input ComplaintInput {
+    category: String!
+    priority: String
+    subject: String!
+    message: String!
+    orderId: Int
+  }
+
   type Query {
     me: User
+    "La direction voit toutes les réclamations ; chacun ne voit que les siennes."
+    complaints(limit: Int): [Complaint!]!
+    complaintCounts: ComplaintCounts!
     points: [Point!]!
     users: [User!]!
     articles: [Article!]!
@@ -422,6 +465,13 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Mutation {
+    createComplaint(input: ComplaintInput!): Complaint!
+    "Direction : accepte ou refuse, avec une réponse (obligatoire pour un refus)."
+    answerComplaint(id: Int!, accept: Boolean!, response: String): Complaint!
+    "L'auteur retire sa réclamation tant qu'elle n'a pas de réponse."
+    cancelComplaint(id: Int!): Boolean!
+    "Marque comme lues les réponses reçues."
+    seeComplaints: Int!
     createOrder(input: CreateOrderInput!): Order!
     validateOrder(id: Int!, items: [ItemQtyInput!]!): Order!
     rejectOrder(id: Int!, reason: String!): Order!

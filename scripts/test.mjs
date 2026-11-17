@@ -333,6 +333,64 @@ try {
   await gql(C.emp, `mutation { changePassword(current: "${PW}", next: "${PW}-emp") }`);
   ok((await sql(`SELECT face_descriptor FROM users WHERE id = $1`, [ids.emp]))[0].face_descriptor == null, "changer de mot de passe efface le visage enregistré");
 
+  // ───────────────────────── réclamations ─────────────────────────
+  group("Réclamations (vers la direction)");
+  {
+    // le test précédent a changé le mot de passe de l'employé : nouvelle session
+    const emp = (await login("test.employee", `${PW}-emp`)).cookie;
+    const F = `id code status category priority subject message response authorId authorName orderCode unseen`;
+    const mk = (cookie, input) => gql(cookie, `mutation($input: ComplaintInput!) { createComplaint(input: $input) { ${F} } }`, { input });
+    const base = { category: "LIVRAISON", subject: "Livraison incomplète", message: "Il manque deux cartons dans la livraison de ce matin." };
+    const c1 = await mk(emp, { ...base, priority: "URGENTE" });
+    ok(c1.data?.createComplaint?.status === "EN_ATTENTE" && /^REC-\d{6}-\d{4,}$/.test(c1.data.createComplaint.code), "un employé envoie une réclamation (code REC-…)", c1.error);
+    const id1 = c1.data?.createComplaint?.id;
+    ok((await mk(C.mgrA, { ...base, category: "MATERIEL", subject: "Four en panne" })).data?.createComplaint != null, "un manager peut réclamer");
+    const ck = await mk(C.kitchen, { ...base, category: "EQUIPE", subject: "Planning" });
+    ok(ck.data?.createComplaint != null, "la cuisine peut réclamer");
+    ok(denied(await mk(C.admin, base)), "la direction ne s'écrit pas à elle-même");
+    ok(denied(await mk(null, base)), "réclamation refusée sans session");
+    ok((await mk(emp, { ...base, category: "PIRATE" })).error != null, "catégorie inconnue refusée");
+    ok((await mk(emp, { ...base, message: "court" })).error != null, "détail trop court refusé");
+    ok((await mk(emp, { ...base, subject: "x".repeat(200) })).error != null, "objet trop long refusé");
+    const inj = await mk(emp, { ...base, subject: "'); DROP TABLE complaints; --", message: "<script>alert(1)</script> test d'injection" });
+    ok(inj.data?.createComplaint?.subject === "'); DROP TABLE complaints; --" && (await sql(`SELECT count(*)::int n FROM complaints`))[0].n > 0, "injection SQL stockée comme simple texte");
+    const foreign = (await sql(`SELECT id FROM orders WHERE department_id <> $1 AND point_id <> $2 LIMIT 1`, [deptA.id, pA.id]))[0];
+    if (foreign) ok((await mk(emp, { ...base, orderId: foreign.id })).error != null, "impossible de rattacher la commande d'un autre restaurant");
+
+    const list = (cookie) => gql(cookie, `{ complaints { ${F} } complaintCounts { pending unseen } }`);
+    const lEmp = await list(emp), lEmpB = await list(C.empB), lMgr = await list(C.mgrA), lAdm = await list(C.admin);
+    ok(lEmp.data?.complaints.every((c) => c.authorId === ids.emp) && lEmp.data.complaints.some((c) => c.id === id1), "l'employé ne voit que ses réclamations");
+    ok(lEmpB.data?.complaints.length === 0, "un autre employé n'en voit aucune");
+    ok(lMgr.data?.complaints.every((c) => c.authorId === ids.mgrA), "le manager ne voit pas celles de ses employés (direct à la direction)");
+    ok([id1, ck.data?.createComplaint?.id].every((id) => lAdm.data?.complaints.some((c) => c.id === id)), "la direction les voit toutes");
+    ok(lAdm.data?.complaints[0]?.priority === "URGENTE" || lAdm.data?.complaints.find((c) => c.status === "EN_ATTENTE")?.priority === "URGENTE", "les urgentes en tête de liste");
+    ok(lAdm.data?.complaintCounts.pending >= 4 && lEmp.data?.complaintCounts.pending === 2, "compteurs « à traiter » corrects");
+
+    const ans = (cookie, id, accept, response) => gql(cookie, `mutation($id: Int!, $accept: Boolean!, $response: String) { answerComplaint(id: $id, accept: $accept, response: $response) { ${F} } }`, { id, accept, response });
+    ok(denied(await ans(emp, id1, true, "ok")), "un employé ne peut pas répondre");
+    ok(denied(await ans(C.mgrA, id1, true, "ok")), "un manager ne peut pas répondre");
+    ok((await ans(C.admin, id1, false, "")).error != null, "refus sans explication refusé");
+    const a1 = await ans(C.admin, id1, true, "Nous renvoyons les cartons cet après-midi.");
+    ok(a1.data?.answerComplaint?.status === "ACCEPTEE" && a1.data.answerComplaint.response.includes("cartons"), "la direction accepte avec une réponse", a1.error);
+    ok((await ans(C.admin, id1, false, "trop tard")).error != null, "une réclamation ne reçoit qu'une seule réponse");
+    const a2 = await ans(C.admin, inj.data?.createComplaint?.id, false, "Sans objet.");
+    ok(a2.data?.answerComplaint?.status === "REFUSEE", "la direction refuse avec un motif");
+    const after = await list(emp);
+    ok(after.data?.complaints.find((c) => c.id === id1)?.unseen === true && after.data.complaintCounts.unseen === 2, "l'auteur voit la réponse, marquée « non lue »");
+    ok((await gql(C.empB, `mutation { seeComplaints }`)).data?.seeComplaints === 0, "marquer comme lu ne touche pas les réponses des autres");
+    ok((await gql(emp, `mutation { seeComplaints }`)).data?.seeComplaints === 2 && (await list(emp)).data?.complaintCounts.unseen === 0, "réponses marquées comme lues");
+
+    const cancel = (cookie, id) => gql(cookie, `mutation($id: Int!) { cancelComplaint(id: $id) }`, { id });
+    ok((await cancel(emp, id1)).error != null, "impossible de retirer une réclamation déjà traitée");
+    ok((await cancel(emp, ck.data?.createComplaint?.id)).error != null, "impossible de retirer la réclamation de quelqu'un d'autre");
+    ok((await cancel(C.kitchen, ck.data?.createComplaint?.id)).data?.cancelComplaint === true, "l'auteur retire sa réclamation en attente");
+
+    const evMgr = await gql(C.mgrA, `{ events(limit: 300) { action } }`);
+    ok(evMgr.data?.events.every((e) => !e.action.startsWith("COMPLAINT")), "le journal du manager ne montre pas les réclamations");
+    const evAdm = await gql(C.admin, `{ events(limit: 300) { action } }`);
+    ok(["COMPLAINT", "COMPLAINT_ACCEPTED", "COMPLAINT_REJECTED", "COMPLAINT_CANCELLED"].every((a) => evAdm.data?.events.some((e) => e.action === a)), "chaque étape est tracée pour la direction");
+  }
+
   // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
   group("Stock, factures et transformations");
   ok(denied(await gql(C.mgrA, "{ stockItems { id } }")), "manager : stock de la cuisine refusé");

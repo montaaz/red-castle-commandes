@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Castle, LayoutDashboard, ShoppingBasket, ClipboardList, ChefHat, Users, BookOpen, Building2,
-  ScrollText, UserRound, Radio, Warehouse, Search, Bell, BellOff, Plus, LogOut, Menu, AlarmClock, BellRing,
+  ScrollText, UserRound, Radio, Warehouse, Search, Bell, BellOff, Plus, LogOut, Menu, AlarmClock, BellRing, MessageSquareWarning,
 } from "lucide-react";
 import { useApp, type Me } from "./app-context";
 import { useQuery } from "@/lib/client";
@@ -28,6 +28,12 @@ const NAV: Nav[] = [
   },
   { group: "Commandes", href: "/production", label: "Production", icon: ChefHat, roles: ["KITCHEN", "ADMIN"] },
   { group: "Commandes", href: "/stock", label: "Stock & factures", icon: Warehouse, roles: ["KITCHEN", "ADMIN"] },
+  {
+    group: "Commandes", href: "/reclamations", label: "Réclamations", icon: MessageSquareWarning,
+    roles: ["ADMIN", "MANAGER", "EMPLOYEE", "KITCHEN"],
+    // direction : celles à traiter ; les autres : les réponses pas encore lues
+    badge: (c, r) => (r === "ADMIN" ? (c.REC_PENDING ?? 0) : (c.REC_UNSEEN ?? 0)),
+  },
   { group: "Gestion", href: "/equipe", label: "Équipe", icon: Users, roles: ["ADMIN", "MANAGER"] },
   { group: "Gestion", href: "/catalogue", label: "Catalogue", icon: BookOpen, roles: ["ADMIN", "MANAGER"] },
   { group: "Gestion", href: "/structure", label: "Structure", icon: Building2, roles: ["ADMIN"] },
@@ -142,8 +148,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
-  const { data } = useQuery<{ orderCounts: { status: string; count: number }[] }>(`{ orderCounts { status count } }`);
-  const counts = useMemo(() => Object.fromEntries((data?.orderCounts ?? []).map((c) => [c.status, c.count])), [data]);
+  const { data } = useQuery<{ orderCounts: { status: string; count: number }[]; complaintCounts: { pending: number; unseen: number } }>(`{ orderCounts { status count } complaintCounts { pending unseen } }`);
+  const counts = useMemo(() => ({ ...Object.fromEntries((data?.orderCounts ?? []).map((c) => [c.status, c.count])), REC_PENDING: data?.complaintCounts.pending ?? 0, REC_UNSEEN: data?.complaintCounts.unseen ?? 0 }), [data]);
   // avancement de la commande du jour (pour les points de vente et la direction)
   const { data: today } = useQuery<{ todayStatus: { state: string }[] }>(`{ todayStatus { state } }`, undefined, { skip: me.role === "KITCHEN", pollMs: 60_000 });
   const total = today?.todayStatus.length ?? 0;
@@ -172,7 +178,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     "/tableau": "accueil dashboard statistiques chiffres heure limite", "/live": "direct 3d temps réel", "/commander": "nouvelle commande passer panier produits vêtements",
     "/commandes": "valider accepter livraison réception historique bon", "/production": "préparer imprimer liste cuisine", "/stock": "factures inventaire transformations mouvements fournisseur",
     "/equipe": "utilisateurs comptes employés managers face id mot de passe", "/catalogue": "articles produits vêtements listes départements", "/structure": "points de vente départements heure limite",
-    "/journal": "historique événements traçabilité qui a fait quoi", "/profil": "mot de passe face id compte",
+    "/reclamations": "réclamation plainte problème signaler direction réponse", "/journal": "historique événements traçabilité qui a fait quoi", "/profil": "mot de passe face id compte",
   };
   const pages = useMemo(() => NAV.filter((n) => n.roles.includes(me.role)).map((n) => ({ href: n.href, label: n.href === "/commandes" && me.role === "EMPLOYEE" ? "Mes commandes" : n.label, icon: n.icon, keywords: WORDS[n.href] })), [me.role]); // eslint-disable-line react-hooks/exhaustive-deps
 

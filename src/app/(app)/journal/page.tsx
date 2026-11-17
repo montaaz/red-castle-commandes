@@ -23,6 +23,10 @@ const ACTIONS: Record<string, { label: string; chip: string }> = {
   LOGIN: { label: "Connexion", chip: "border-white/15 text-mute" },
   TEAM: { label: "Équipe", chip: "border-white/15 text-cream/80" },
   CATALOG: { label: "Configuration", chip: "border-gold-500/40 text-gold-300" },
+  COMPLAINT: { label: "Réclamation", chip: "border-amber-400/30 text-amber-300" },
+  COMPLAINT_ACCEPTED: { label: "Réclamation", chip: "border-emerald-400/30 text-emerald-300" },
+  COMPLAINT_REJECTED: { label: "Réclamation", chip: "border-rose-500/40 text-rose-300" },
+  COMPLAINT_CANCELLED: { label: "Réclamation", chip: "border-white/15 text-mute" },
 };
 
 export default function JournalPage() {
@@ -41,7 +45,7 @@ function Journal() {
     `query($limit: Int) { events(limit: $limit) { id orderId orderCode pointName actorName action message createdAt } }`,
     { limit },
   );
-  const GROUPS: Record<string, string[]> = { orders: ["CREATED", "VALIDATED", "REJECTED", "ACCEPTED", "SHIPPED", "RECEIVED", "UPDATED", "DELETED"], logins: ["LOGIN"], config: ["TEAM", "CATALOG", "STOCK"] };
+  const GROUPS: Record<string, string[]> = { orders: ["CREATED", "VALIDATED", "REJECTED", "ACCEPTED", "SHIPPED", "RECEIVED", "UPDATED", "DELETED"], complaints: ["COMPLAINT", "COMPLAINT_ACCEPTED", "COMPLAINT_REJECTED", "COMPLAINT_CANCELLED"], logins: ["LOGIN"], config: ["TEAM", "CATALOG", "STOCK"] };
   const events = (data?.events ?? []).filter((e) => !group || GROUPS[group].includes(e.action));
   const days = [...new Set(events.map((e) => fmtDate(e.createdAt)))];
 
@@ -49,7 +53,7 @@ function Journal() {
     <>
       <PageHeader eyebrow="Qui a fait quoi, et quand" title="Traçabilité">
         <Select fit ariaLabel="Type d'événement" value={group} onChange={setGroup}
-          options={[{ value: "", label: "Tous les événements" }, { value: "orders", label: "Commandes" }, { value: "logins", label: "Connexions" }, { value: "config", label: "Équipe & configuration" }]} />
+          options={[{ value: "", label: "Tous les événements" }, { value: "orders", label: "Commandes" }, ...(me.role === "ADMIN" ? [{ value: "complaints", label: "Réclamations" }] : []), { value: "logins", label: "Connexions" }, { value: "config", label: "Équipe & configuration" }]} />
       </PageHeader>
       {error && <ErrorBox message={error} />}
       {loading && !data ? (

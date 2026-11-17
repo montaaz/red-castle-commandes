@@ -11,6 +11,8 @@ export type LiveEvent = {
   pointName: string | null;
   departmentId: number | null;
   kitchen?: boolean;
+  /** Destinataire unique (réclamations) : seul lui et la direction reçoivent l'événement. */
+  targetUserId?: number | null;
   actorId: number | null;
   actorName: string | null;
   action: string;
@@ -65,7 +67,7 @@ function ensureListener() {
 
 export const EVENT_SELECT = `
   SELECT e.id, e.order_id AS "orderId", o.code AS "orderCode", o.status AS "orderStatus",
-         e.point_id AS "pointId", p.name AS "pointName", coalesce(o.department_id, e.department_id) AS "departmentId", e.kitchen,
+         e.point_id AS "pointId", p.name AS "pointName", coalesce(o.department_id, e.department_id) AS "departmentId", e.kitchen, e.target_user_id AS "targetUserId",
          e.actor_id AS "actorId", u.full_name AS "actorName",
          e.action, e.message, e.created_at AS "createdAt"
   FROM order_events e
@@ -76,11 +78,11 @@ export const EVENT_SELECT = `
 /** Écrit une ligne de traçabilité et la diffuse en temps réel (NOTIFY part au COMMIT). */
 export async function logEvent(
   t: Tx,
-  e: { orderId?: number | null; pointId?: number | null; departmentId?: number | null; kitchen?: boolean; actorId: number | null; action: string; message: string },
+  e: { orderId?: number | null; pointId?: number | null; departmentId?: number | null; kitchen?: boolean; targetUserId?: number | null; actorId: number | null; action: string; message: string },
 ) {
   const row = await t.q1<{ id: number }>(
-    `INSERT INTO order_events (order_id, point_id, department_id, kitchen, actor_id, action, message) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-    [e.orderId ?? null, e.pointId ?? null, e.departmentId ?? null, e.kitchen ?? true, e.actorId, e.action, e.message],
+    `INSERT INTO order_events (order_id, point_id, department_id, kitchen, actor_id, action, message, target_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [e.orderId ?? null, e.pointId ?? null, e.departmentId ?? null, e.kitchen ?? true, e.actorId, e.action, e.message, e.targetUserId ?? null],
   );
   await t.q(`SELECT pg_notify('${CHANNEL}', $1)`, [String(row!.id)]);
 }

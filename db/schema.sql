@@ -211,3 +211,28 @@ UPDATE stock_items SET article_id = NULL WHERE article_id IS NOT NULL;
 
 -- Copie chiffrée du mot de passe (voir src/lib/vault.ts) : la direction et les managers peuvent le retrouver.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_enc TEXT;
+
+-- ───────── Réclamations ─────────
+-- Un employé, un manager ou la cuisine écrit directement à la direction, qui accepte ou refuse en répondant.
+CREATE TABLE IF NOT EXISTS complaints (
+  id            SERIAL PRIMARY KEY,
+  code          TEXT UNIQUE,                       -- REC-AAMMJJ-0001
+  author_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  point_id      INTEGER REFERENCES points(id) ON DELETE SET NULL,
+  department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+  order_id      INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  category      TEXT NOT NULL CHECK (category IN ('LIVRAISON','QUALITE','QUANTITE','MATERIEL','EQUIPE','AUTRE')),
+  priority      TEXT NOT NULL DEFAULT 'NORMALE' CHECK (priority IN ('NORMALE','URGENTE')),
+  subject       TEXT NOT NULL,
+  message       TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'EN_ATTENTE' CHECK (status IN ('EN_ATTENTE','ACCEPTEE','REFUSEE')),
+  response      TEXT,
+  answered_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  answered_at   TIMESTAMPTZ,
+  seen_at       TIMESTAMPTZ,                       -- l'auteur a lu la réponse
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS complaints_author_idx ON complaints (author_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS complaints_status_idx ON complaints (status, created_at DESC);
+-- Événement adressé à une seule personne (l'auteur d'une réclamation) en plus de la direction.
+ALTER TABLE order_events ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;

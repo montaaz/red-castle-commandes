@@ -57,7 +57,7 @@ function crash() {
   tone(140, 0.17, 0.12, "sine", 0.16); // léger choc
 }
 
-export type Sound = "chime" | "success" | "alarm" | "created" | "validated" | "accepted" | "shipped" | "rejected" | "crash";
+export type Sound = "chime" | "success" | "alarm" | "created" | "validated" | "accepted" | "shipped" | "rejected" | "crash" | "complaint";
 
 export function play(kind: Sound) {
   unlockAudio();
@@ -88,6 +88,14 @@ export function play(kind: Sound) {
   } else if (kind === "rejected") {
     tone(311, 0, 0.22, "sawtooth", 0.09);
     tone(233, 0.2, 0.4, "sawtooth", 0.09);
+  } else if (kind === "complaint") {
+    // réclamation : carillon d'accueil « ding-dong » répété, grave et net, impossible à confondre avec une commande
+    for (let i = 0; i < 2; i++) {
+      tone(783.99, i * 0.95, 0.5, "sine", 0.2);
+      tone(1567.98, i * 0.95, 0.3, "sine", 0.05);
+      tone(622.25, i * 0.95 + 0.34, 0.75, "sine", 0.2);
+      tone(1244.5, i * 0.95 + 0.34, 0.4, "sine", 0.045);
+    }
   } else if (kind === "crash") {
     crash();
   } else {

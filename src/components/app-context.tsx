@@ -56,8 +56,13 @@ const SUB = `subscription { liveEvent { id orderId orderCode orderStatus pointId
 
 /** Ce que chaque rôle doit entendre / voir quand un événement arrive. */
 function reaction(ev: LiveEvent, me: Me): { tone: Toast["tone"]; title: string; sound?: Sound } | null {
-  if (ev.actorId === me.id || !ev.orderId) return null;
+  if (ev.actorId === me.id) return null;
   const a = ev.action;
+  // réclamations : la direction est prévenue de chaque nouvelle demande, l'auteur de la réponse
+  if (a === "COMPLAINT") return me.role === "ADMIN" ? { tone: "alert", title: "Nouvelle réclamation", sound: "complaint" } : null;
+  if (a === "COMPLAINT_ACCEPTED") return me.role === "ADMIN" ? null : { tone: "success", title: "Réclamation acceptée", sound: "success" };
+  if (a === "COMPLAINT_REJECTED") return me.role === "ADMIN" ? null : { tone: "error", title: "Réclamation refusée", sound: "rejected" };
+  if (!ev.orderId) return null;
   if (me.role === "MANAGER") {
     if (a === "CREATED" && ev.orderStatus === "EN_ATTENTE") return { tone: "alert", title: "Nouvelle commande à valider", sound: "chime" };
     if (a === "ACCEPTED") return { tone: "info", title: "Acceptée par la Cuisine Centrale" };
