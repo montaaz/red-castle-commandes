@@ -313,8 +313,8 @@ try {
   // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
   group("Stock, factures et transformations");
   ok(denied(await gql(C.mgrA, "{ stockItems { id } }")), "manager : stock de la cuisine refusé");
-  const mkItem = async (name, unit, articleId = null) => (await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { id } }`, { i: { name, unit, articleId } })).data?.saveStockItem.id;
-  const sRaw = await mkItem("ZZ-TEST-escalope", "kg"), sFin = await mkItem("ZZ-TEST-brochette", "pièce", a1.id);
+  const mkItem = async (name, unit, links = []) => (await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { id links { articleId perUnit } } }`, { i: { name, unit, links } })).data?.saveStockItem.id;
+  const sRaw = await mkItem("ZZ-TEST-escalope", "kg"), sFin = await mkItem("ZZ-TEST-brochette", "pièce", [{ articleId: a1.id, perUnit: 1 }]);
   ok(!!sRaw && !!sFin, "cuisine : création d'articles de stock");
   const sInv = (n, qty, price) => gql(C.kitchen, `mutation($i: InvoiceInput!) { saveInvoice(input: $i) { id total } }`, { i: { number: n, supplier: "ZZ-TEST-fournisseur", date: "2026-11-10", lines: [{ stockItemId: sRaw, qty, unitPrice: price }] } });
   const sF1 = await sInv("T-1", 10, 20);
@@ -335,11 +335,24 @@ try {
   await gql(C.kitchen, `mutation { acceptOrder(id: ${sOrd.id}) { id } }`);
   await gql(C.kitchen, `mutation { shipOrder(id: ${sOrd.id}) { id } }`);
   ok((await sQty(sFin)).quantity === 120, "livraison d'une commande : 30 brochettes sorties du stock automatiquement", String((await sQty(sFin)).quantity));
+  // un article de stock relié à plusieurs articles du catalogue, avec un rendement : 12 pièces = 1 kg
+  const multi = await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { links { articleId perUnit } } }`, { i: { id: sRaw, name: "ZZ-TEST-escalope", unit: "kg", links: [{ articleId: a1.id, perUnit: 12 }, ...(a2 ? [{ articleId: a2.id, perUnit: 8 }] : [])] } });
+  ok(multi.data?.saveStockItem.links.length === (a2 ? 2 : 1), "article de stock relié à plusieurs articles du catalogue, chacun avec son rendement");
+  const sBefore = (await sQty(sRaw)).quantity;
+  const so2 = (await gql(C.mgrA, `mutation($i: [OrderItemInput!]!) { createOrder(input: { kind: "PRODUIT", departmentId: ${deptA.id}, items: $i }) { id } }`, { i: [{ articleId: a1.id, qty: 30 }] })).data?.createOrder;
+  await gql(C.kitchen, `mutation { acceptOrder(id: ${so2.id}) { id } }`);
+  await gql(C.kitchen, `mutation { shipOrder(id: ${so2.id}) { id } }`);
+  ok(Math.abs(sBefore - (await sQty(sRaw)).quantity - 2.5) < 0.001, "livraison de 30 pièces à 12 par kg : 2,5 kg sortis du stock", String(sBefore - (await sQty(sRaw)).quantity));
+  await gql(C.admin, `mutation { deleteOrder(id: ${so2.id}) }`);
+  ok((await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { id } }`, { i: { id: sRaw, name: "ZZ-TEST-escalope", unit: "kg", links: [{ articleId: a1.id, perUnit: 0 }] } })).error != null, "rendement nul refusé");
   ok((await gql(C.kitchen, `mutation { deleteInvoice(id: ${sF1.data.saveInvoice.id}) }`)).code === "CONFLICT", "annulation de facture refusée si la marchandise est déjà consommée");
   ok((await gql(C.kitchen, `mutation { adjustStock(itemId: ${sRaw}, quantity: 5.5, note: "test") { quantity } }`)).data?.adjustStock.quantity === 5.5, "inventaire : quantité corrigée");
   const sMv = (await gql(C.kitchen, `{ stockMovements(itemId: ${sFin}) { kind qty balanceAfter } }`)).data.stockMovements;
-  ok(sMv[0].kind === "LIVRAISON" && sMv[0].qty === -30 && sMv[0].balanceAfter === 120, "journal du stock : chaque mouvement avec son solde");
+  ok(sMv[0].kind === "LIVRAISON" && sMv[0].qty === -30 && sMv[0].balanceAfter === 90, "journal du stock : chaque mouvement avec son solde");
   await gql(C.admin, `mutation { deleteOrder(id: ${sOrd.id}) }`);
+  const direct = await gql(C.kitchen, `mutation($i: InvoiceInput!) { saveInvoice(input: $i) { lines { name unit qty } } }`, { i: { number: "T-9", supplier: "ZZ-TEST-fournisseur", date: "2026-11-12", lines: [{ newName: "ZZ-TEST-farine", newUnit: "kg", qty: 50, unitPrice: 1.2 }, { newName: "zz-test-FARINE", newUnit: "kg", qty: 10, unitPrice: 1.2 }] } });
+  const farine = (await gql(C.kitchen, "{ stockItems { name quantity } }")).data.stockItems.filter((x) => x.name.toLowerCase() === "zz-test-farine");
+  ok(direct.error == null && farine.length === 1 && farine[0].quantity === 60, "facture directe : l'article absent du stock est créé une seule fois et reçoit les quantités", direct.error);
   await sql(`DELETE FROM invoices WHERE supplier LIKE 'ZZ-TEST-%'`);
   await sql(`DELETE FROM stock_items WHERE name LIKE 'ZZ-TEST-%'`);
 

@@ -7,14 +7,15 @@ import { Select, Combo } from "@/components/select";
 import { Empty, ErrorBox, Guard, Loading, Modal, Spinner } from "@/components/ui";
 import { fmtQty, TZ } from "@/lib/format";
 
-type Item = { id: number; name: string; unit: string; articleId: number | null; articleName: string | null; quantity: number; minQty: number; avgCost: number; lastPrice: number | null; value: number; low: boolean; active: boolean };
+type Item = { id: number; name: string; unit: string; links: Link[]; quantity: number; minQty: number; avgCost: number; lastPrice: number | null; value: number; low: boolean; active: boolean };
+type Link = { articleId: number; articleName: string; icon: string; unit: string; perUnit: number };
 type Recipe = { id: number; inputItemId: number; inputName: string; inputUnit: string; inputQty: number; inputCost: number; outputItemId: number; outputName: string; outputUnit: string; ratio: number };
 type Invoice = { id: number; number: string; supplier: string; date: string; note: string | null; total: number; createdByName: string | null; lines: { id: number; name: string; unit: string; qty: number; unitPrice: number }[] };
 type Move = { id: number; name: string; unit: string; kind: string; qty: number; balanceAfter: number; unitCost: number | null; date: string; note: string | null; actorName: string | null };
 type Data = { stockItems: Item[]; recipes: Recipe[]; invoices: Invoice[]; stockMovements: Move[] };
 
 const Q = `{
-  stockItems { id name unit articleId articleName quantity minQty avgCost lastPrice value low active }
+  stockItems { id name unit links { articleId articleName icon unit perUnit } quantity minQty avgCost lastPrice value low active }
   recipes { id inputItemId inputName inputUnit inputQty inputCost outputItemId outputName outputUnit ratio }
   invoices(limit: 100) { id number supplier date note total createdByName lines { id name unit qty unitPrice } }
   stockMovements(limit: 150) { id name unit kind qty balanceAfter unitCost date note actorName }
@@ -42,15 +43,16 @@ export default function StockPage() {
   );
 }
 
-type ItemForm = { id: number | null; name: string; unit: string; minQty: string; articleId: number | null; active: boolean };
-type Line = { stockItemId: number | null; qty: string; unitPrice: string };
+type ItemForm = { id: number | null; name: string; unit: string; minQty: string; links: { articleId: number; perUnit: string }[]; active: boolean };
+type Line = { stockItemId: number | null; qty: string; unitPrice: string; isNew: boolean; newName: string; newUnit: string };
+const NEW = -1; // choix « créer un nouvel article » dans la liste
 type InvoiceForm = { number: string; supplier: string; date: string; note: string; lines: Line[] };
 type Transform = { recipe: Recipe; inputQty: string; outputQty: string; date: string };
 
 function Stock() {
   const { toast, sound } = useApp();
   const { data, error, loading, refetch } = useQuery<Data>(Q);
-  const { data: cat } = useQuery<{ articles: { id: number; name: string; icon: string; kind: string; active: boolean }[] }>(`{ articles { id name icon kind active } }`, undefined, { skip: false });
+  const { data: cat } = useQuery<{ articles: { id: number; name: string; icon: string; kind: string; unit: string; active: boolean }[] }>(`{ articles { id name icon kind unit active } }`, undefined, { skip: false });
   const [tab, setTab] = useState<"stock" | "factures" | "transfo" | "moves">("stock");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -87,10 +89,15 @@ function Stock() {
     }
   };
 
+  /** Ligne vide ; sans aucun article en stock, on propose directement d'en créer un. */
+  const blankLine = (): Line => ({ stockItemId: null, qty: "", unitPrice: "", isNew: active.length === 0, newName: "", newUnit: "kg" });
+
   const invoiceTotal = invoice ? invoice.lines.reduce((n, l) => n + (num(l.qty) || 0) * (num(l.unitPrice) || 0), 0) : 0;
   const saveInvoice = () => {
     if (!invoice) return;
-    const lines = invoice.lines.filter((l) => l.stockItemId && num(l.qty) > 0).map((l) => ({ stockItemId: l.stockItemId, qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 }));
+    const lines = invoice.lines
+      .filter((l) => (l.isNew ? l.newName.trim() : l.stockItemId) && num(l.qty) > 0)
+      .map((l) => (l.isNew ? { newName: l.newName.trim(), newUnit: l.newUnit.trim() || "kg", qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 } : { stockItemId: l.stockItemId, qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 }));
     if (!lines.length) return setFormError("Ajoutez au moins une ligne avec un article et une quantité.");
     void run(`mutation($input: InvoiceInput!) { saveInvoice(input: $input) { id } }`, { input: { number: invoice.number, supplier: invoice.supplier, date: invoice.date, note: invoice.note || null, lines } }, "Facture enregistrée — stock mis à jour", () => setInvoice(null));
   };
@@ -134,8 +141,8 @@ function Stock() {
             </button>
           ))}
         </div>
-        {tab === "stock" && <button className="btn-primary" onClick={() => { setFormError(null); setItemForm({ id: null, name: "", unit: "kg", minQty: "", articleId: null, active: true }); }}><Plus className="size-4" /> Nouvel article</button>}
-        {tab === "factures" && <button className="btn-primary" disabled={!active.length} onClick={() => { setFormError(null); setInvoice({ number: "", supplier: "", date: today(), note: "", lines: [{ stockItemId: null, qty: "", unitPrice: "" }] }); }}><Plus className="size-4" /> Nouvelle facture</button>}
+        {tab === "stock" && <button className="btn-primary" onClick={() => { setFormError(null); setItemForm({ id: null, name: "", unit: "kg", minQty: "", links: [], active: true }); }}><Plus className="size-4" /> Nouvel article</button>}
+        {tab === "factures" && <button className="btn-primary" onClick={() => { setFormError(null); setInvoice({ number: "", supplier: "", date: today(), note: "", lines: [blankLine()] }); }}><Plus className="size-4" /> Nouvelle facture</button>}
         {tab === "transfo" && <button className="btn-primary" disabled={active.length < 2} onClick={() => { setFormError(null); setRecipe({ inputItemId: null, outputItemId: null, ratio: "" }); }}><Plus className="size-4" /> Nouvelle recette</button>}
       </div>
 
@@ -161,7 +168,7 @@ function Stock() {
                   <td className="px-4 py-3">
                     <p className="font-semibold text-cream" dir="auto">{i.name}</p>
                     <p className="text-xs text-mute">
-                      {i.articleName ? <>Relié au catalogue : <span dir="auto">{i.articleName}</span> — sort du stock à chaque livraison</> : made.has(i.id) ? "Produit fabriqué à la cuisine" : "Matière première"}
+                      {i.links.length ? <>Sort du stock à chaque livraison de : {i.links.map((l, n) => <span key={l.articleId} dir="auto">{n > 0 && " · "}<b className="font-semibold text-cream">{l.articleName}</b> ({fmtQty(l.perUnit)} {l.unit} = 1 {i.unit})</span>)}</> : made.has(i.id) ? "Produit fabriqué à la cuisine" : "Matière première"}
                       {!i.active && " · désactivé"}
                     </p>
                   </td>
@@ -175,7 +182,7 @@ function Stock() {
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1.5">
                       <button className="btn-ghost !min-h-10 !px-2.5" title="Inventaire : corriger la quantité comptée" aria-label={`Inventaire de ${i.name}`} onClick={() => { setFormError(null); setCount({ item: i, quantity: String(i.quantity).replace(".", ","), note: "" }); }}><ClipboardCheck className="size-4" /></button>
-                      <button className="btn-ghost !min-h-10 !px-2.5" title="Modifier" aria-label={`Modifier ${i.name}`} onClick={() => { setFormError(null); setItemForm({ id: i.id, name: i.name, unit: i.unit, minQty: i.minQty ? String(i.minQty).replace(".", ",") : "", articleId: i.articleId, active: i.active }); }}><Pencil className="size-4" /></button>
+                      <button className="btn-ghost !min-h-10 !px-2.5" title="Modifier" aria-label={`Modifier ${i.name}`} onClick={() => { setFormError(null); setItemForm({ id: i.id, name: i.name, unit: i.unit, minQty: i.minQty ? String(i.minQty).replace(".", ",") : "", links: i.links.map((l) => ({ articleId: l.articleId, perUnit: String(l.perUnit).replace(".", ",") })), active: i.active }); }}><Pencil className="size-4" /></button>
                     </div>
                   </td>
                 </tr>
@@ -187,7 +194,9 @@ function Stock() {
 
       {/* ── factures ── */}
       {tab === "factures" && ((data?.invoices.length ?? 0) === 0 ? (
-        <Empty icon="🧾" title="Aucune facture" hint={active.length ? "Saisissez une facture d'achat : date, fournisseur, articles, quantités et prix. Le stock est mis à jour automatiquement." : "Créez d'abord vos articles dans l'onglet Stock."} />
+        <Empty icon="🧾" title="Aucune facture" hint="Saisissez une facture d'achat : date, fournisseur, articles, quantités et prix. Le stock est mis à jour automatiquement, et un article qui n'existe pas encore est créé en même temps.">
+          <button className="btn-primary mt-3" onClick={() => { setFormError(null); setInvoice({ number: "", supplier: "", date: today(), note: "", lines: [blankLine()] }); }}><Plus className="size-4" /> Nouvelle facture</button>
+        </Empty>
       ) : (
         <ul className="space-y-3">
           {data!.invoices.map((v) => (
@@ -294,10 +303,10 @@ function Stock() {
       ))}
 
       {/* ── fenêtres ── */}
-      <Modal open={!!itemForm} onClose={() => setItemForm(null)} title={itemForm?.id ? "Modifier l'article" : "Nouvel article de stock"} eyebrow="Stock" size="sm"
+      <Modal open={!!itemForm} onClose={() => setItemForm(null)} title={itemForm?.id ? "Modifier l'article" : "Nouvel article de stock"} eyebrow="Stock" size="md"
         footer={<><button className="btn-ghost" onClick={() => setItemForm(null)}>Annuler</button><button className="btn-primary" form="item-form" disabled={busy}>{busy && <Spinner className="!text-onbrand" />} Enregistrer</button></>}>
         {itemForm && (
-          <form id="item-form" className="space-y-4" onSubmit={(e) => { e.preventDefault(); void run(`mutation($input: StockItemInput!) { saveStockItem(input: $input) { id } }`, { input: { id: itemForm.id, name: itemForm.name, unit: itemForm.unit, minQty: num(itemForm.minQty) || 0, articleId: itemForm.articleId, active: itemForm.active } }, itemForm.id ? "Article mis à jour" : "Article créé", () => setItemForm(null)); }}>
+          <form id="item-form" className="space-y-4" onSubmit={(e) => { e.preventDefault(); void run(`mutation($input: StockItemInput!) { saveStockItem(input: $input) { id } }`, { input: { id: itemForm.id, name: itemForm.name, unit: itemForm.unit, minQty: num(itemForm.minQty) || 0, links: itemForm.links.filter((l) => num(l.perUnit) > 0).map((l) => ({ articleId: l.articleId, perUnit: num(l.perUnit) })), active: itemForm.active } }, itemForm.id ? "Article mis à jour" : "Article créé", () => setItemForm(null)); }}>
             <div className="grid grid-cols-[1fr_7rem] gap-3">
               <div><label className="label" htmlFor="si-n">Nom</label><input id="si-n" className="input" required maxLength={80} autoFocus placeholder="ex. Escalope de poulet" value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} /></div>
               <div><label className="label" htmlFor="si-u">Unité</label><Combo id="si-u" required maxLength={20} value={itemForm.unit} onChange={(v) => setItemForm({ ...itemForm, unit: v })} options={UNITS} /></div>
@@ -308,10 +317,32 @@ function Stock() {
               <p className="mt-1 text-xs text-mute">En dessous de cette quantité, l&apos;article est signalé « à recommander ».</p>
             </div>
             <div>
-              <label className="label" htmlFor="si-a">Relier à un article du catalogue (facultatif)</label>
-              <Select id="si-a" value={itemForm.articleId ?? 0} onChange={(v) => setItemForm({ ...itemForm, articleId: v || null })}
-                options={[{ value: 0, label: "Aucun — matière première" }, ...(cat?.articles ?? []).filter((a) => a.active && a.kind === "PRODUIT").map((a) => ({ value: a.id, label: a.name, icon: a.icon }))]} />
-              <p className="mt-1 text-xs text-mute">Si relié, chaque livraison de cet article aux restaurants le retire du stock automatiquement.</p>
+              <p className="label">Articles du catalogue fabriqués avec cet article (facultatif)</p>
+              <p className="mb-2 text-xs text-mute">Pour chacun, indiquez combien on en obtient avec 1 {itemForm.unit || "unité"}. À chaque livraison aux restaurants, la quantité correspondante sort du stock toute seule.</p>
+              {itemForm.links.length > 0 && (
+                <ul className="mb-2 space-y-2">
+                  {itemForm.links.map((l, i) => {
+                    const a = cat?.articles.find((x) => x.id === l.articleId);
+                    const set = (perUnit: string) => setItemForm({ ...itemForm, links: itemForm.links.map((x, j) => (j === i ? { ...x, perUnit } : x)) });
+                    const cost = itemForm.id ? items.find((x) => x.id === itemForm.id)?.avgCost : 0;
+                    return (
+                      <li key={l.articleId} className="rounded-xl border border-white/15 bg-black/20 p-2.5">
+                        <div className="flex items-center gap-2">
+                          <p className="min-w-0 flex-1 truncate text-sm font-semibold text-cream" dir="auto">{a?.icon} {a?.name ?? "Article"}</p>
+                          <button type="button" className="btn-ghost !min-h-9 !px-2.5" aria-label={`Retirer ${a?.name ?? "l'article"}`} onClick={() => setItemForm({ ...itemForm, links: itemForm.links.filter((_, j) => j !== i) })}><Trash2 className="size-4" /></button>
+                        </div>
+                        <div className="mt-2 flex items-center gap-2 text-sm text-cream">
+                          <input className="input !w-24 text-right font-bold" inputMode="decimal" required aria-label={`Nombre de ${a?.name ?? "pièces"} pour 1 ${itemForm.unit}`} placeholder="12" value={l.perUnit} onChange={(e) => set(e.target.value)} />
+                          <span>{a?.unit ?? "unité"} = <b>1 {itemForm.unit || "unité"}</b></span>
+                          {num(l.perUnit) > 0 && !!cost && <span className="ml-auto text-xs text-mute">≈ {money(cost / num(l.perUnit))} / {a?.unit}</span>}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <Select id="si-a" value={null} placeholder="+ Ajouter un article du catalogue…" onChange={(v: number) => setItemForm({ ...itemForm, links: [...itemForm.links, { articleId: v, perUnit: "" }] })}
+                options={(cat?.articles ?? []).filter((a) => a.active && a.kind === "PRODUIT" && !itemForm.links.some((l) => l.articleId === a.id)).map((a) => ({ value: a.id, label: a.name, icon: a.icon, hint: `par ${a.unit}` }))} />
             </div>
             {itemForm.id && (
               <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-white/15 px-3.5">
@@ -340,17 +371,27 @@ function Stock() {
                   const it = items.find((x) => x.id === l.stockItemId);
                   const set = (patch: Partial<Line>) => setInvoice({ ...invoice, lines: invoice.lines.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
                   return (
-                    <li key={i} className="grid grid-cols-2 items-end gap-2 rounded-xl border border-white/12 bg-black/20 p-2.5 sm:grid-cols-[1fr_7rem_8rem_7rem_2.75rem]">
-                      <div className="col-span-2 sm:col-span-1"><Select ariaLabel="Article" value={l.stockItemId} onChange={(v) => set({ stockItemId: v, unitPrice: l.unitPrice || (items.find((x) => x.id === v)?.lastPrice != null ? String(items.find((x) => x.id === v)!.lastPrice).replace(".", ",") : "") })} options={itemOptions} placeholder="Choisir un article…" /></div>
-                      <div><input className="input text-right" inputMode="decimal" placeholder={`Qté${it ? ` (${it.unit})` : ""}`} aria-label="Quantité" value={l.qty} onChange={(e) => set({ qty: e.target.value })} /></div>
-                      <div><input className="input text-right" inputMode="decimal" placeholder="Prix unitaire" aria-label="Prix unitaire en dinars" value={l.unitPrice} onChange={(e) => set({ unitPrice: e.target.value })} /></div>
+                    <li key={i} className="grid grid-cols-2 items-end gap-2 rounded-xl border border-white/12 bg-black/20 p-2.5 sm:grid-cols-[1fr_6rem_7.5rem_6.5rem_2.75rem]">
+                      <div className="col-span-2 sm:col-span-1">
+                        {l.isNew ? (
+                          <div className="flex items-center gap-2">
+                            <input className="input min-w-0 flex-1" maxLength={80} placeholder="Nouvel article" aria-label="Nom du nouvel article" autoFocus={i > 0 || active.length > 0} value={l.newName} onChange={(e) => set({ newName: e.target.value })} />
+                            <div className="w-[5.5rem] shrink-0"><Combo maxLength={20} value={l.newUnit} onChange={(v) => set({ newUnit: v })} options={UNITS} /></div>
+                            {active.length > 0 && <button type="button" className="shrink-0 cursor-pointer text-xs font-semibold text-mute underline hover:text-cream" onClick={() => set({ isNew: false })}>existant</button>}
+                          </div>
+                        ) : (
+                        <Select ariaLabel="Article" value={l.stockItemId} onChange={(v) => v === NEW ? set({ isNew: true, stockItemId: null }) : set({ stockItemId: v, unitPrice: l.unitPrice || (items.find((x) => x.id === v)?.lastPrice != null ? String(items.find((x) => x.id === v)!.lastPrice).replace(".", ",") : "") })} options={[{ value: NEW, label: "+ Créer un nouvel article…", hint: "Il sera ajouté au stock avec cette facture" }, ...itemOptions]} placeholder="Choisir un article…" />
+                        )}
+                      </div>
+                      <div><input className="input text-right" inputMode="decimal" placeholder={`Qté${l.isNew ? (l.newUnit ? ` (${l.newUnit})` : "") : it ? ` (${it.unit})` : ""}`} aria-label="Quantité" value={l.qty} onChange={(e) => set({ qty: e.target.value })} /></div>
+                      <div><input className="input text-right" inputMode="decimal" placeholder="Prix unit." aria-label="Prix unitaire en dinars" value={l.unitPrice} onChange={(e) => set({ unitPrice: e.target.value })} /></div>
                       <p className="self-center text-right text-sm font-semibold text-cream tabular-nums">{money((num(l.qty) || 0) * (num(l.unitPrice) || 0))}</p>
                       <button className="btn-ghost !min-h-11 !px-0" aria-label="Retirer la ligne" disabled={invoice.lines.length === 1} onClick={() => setInvoice({ ...invoice, lines: invoice.lines.filter((_, j) => j !== i) })}><Trash2 className="size-4" /></button>
                     </li>
                   );
                 })}
               </ul>
-              <button className="btn-ghost mt-2" onClick={() => setInvoice({ ...invoice, lines: [...invoice.lines, { stockItemId: null, qty: "", unitPrice: "" }] })}><Plus className="size-4" /> Ajouter une ligne</button>
+              <button className="btn-ghost mt-2" onClick={() => setInvoice({ ...invoice, lines: [...invoice.lines, blankLine()] })}><Plus className="size-4" /> Ajouter une ligne</button>
             </div>
             <div><label className="label" htmlFor="iv-o">Note (facultatif)</label><input id="iv-o" className="input" maxLength={300} value={invoice.note} onChange={(e) => setInvoice({ ...invoice, note: e.target.value })} /></div>
             {formError && <ErrorBox message={formError} />}

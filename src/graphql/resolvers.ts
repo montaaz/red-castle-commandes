@@ -202,10 +202,12 @@ async function faceTarget(u: SessionUser, userId: number): Promise<Row> {
 
 // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
 const STOCK_SELECT = `
-  SELECT s.id, s.name, s.unit, s.article_id AS "articleId", a.name AS "articleName", s.quantity, s.min_qty AS "minQty",
+  SELECT s.id, s.name, s.unit, s.quantity,
+         coalesce((SELECT json_agg(json_build_object('articleId', a.id, 'articleName', a.name, 'icon', a.icon, 'unit', a.unit, 'perUnit', l.per_unit) ORDER BY a.name)
+                   FROM stock_item_articles l JOIN articles a ON a.id = l.article_id WHERE l.stock_item_id = s.id), '[]') AS links, s.min_qty AS "minQty",
          s.avg_cost AS "avgCost", s.last_price AS "lastPrice", round(greatest(s.quantity, 0) * s.avg_cost, 3) AS value,
          (s.active AND s.quantity <= s.min_qty) AS low, s.active
-  FROM stock_items s LEFT JOIN articles a ON a.id = s.article_id`;
+  FROM stock_items s`;
 const RECIPE_SELECT = `
   SELECT r.id, r.ratio, i.id AS "inputItemId", i.name AS "inputName", i.unit AS "inputUnit", i.quantity AS "inputQty", i.avg_cost AS "inputCost",
          o.id AS "outputItemId", o.name AS "outputName", o.unit AS "outputUnit"
@@ -788,8 +790,10 @@ export const resolvers = {
         // Sortie de stock automatique pour les articles suivis. On n'empêche jamais une livraison réelle :
         // si le stock théorique passe sous zéro, il apparaît en rouge et un inventaire le corrige.
         const out = await t.q<Row>(
-          `SELECT s.id, sum(coalesce(i.qty_validated, i.qty_requested)) AS qty
-           FROM order_items i JOIN stock_items s ON s.article_id = i.article_id AND s.active
+          `SELECT s.id, round(sum(coalesce(i.qty_validated, i.qty_requested) / l.per_unit), 3) AS qty
+           FROM order_items i
+           JOIN stock_item_articles l ON l.article_id = i.article_id
+           JOIN stock_items s ON s.id = l.stock_item_id AND s.active
            WHERE i.order_id = $1 GROUP BY s.id ORDER BY s.id`,
           [o.id],
         );
@@ -906,21 +910,29 @@ export const resolvers = {
       const name = cleanText(input.name, 80, "Le nom")!;
       const unit = cleanText(input.unit, 20, "L'unité")!;
       const minQty = input.minQty == null ? 0 : cleanNum(input.minQty, 1e7, "Le seuil d'alerte", true);
+      // articles du catalogue fabriqués avec cet article : articleId → nombre obtenu avec 1 unité de stock
+      const links = input.links == null ? null : new Map<number, number>((input.links as Row[]).map((l) => [l.articleId as number, cleanNum(l.perUnit, 1e6, "Le rendement")]));
+      if (links && links.size > 80) throw fail("Trop d'articles reliés.");
       return friendly(
         () =>
           tx(async (t) => {
             let id: number = input.id;
-            if (input.articleId && !(await t.q1(`SELECT 1 FROM articles WHERE id = $1`, [input.articleId]))) throw fail("Article du catalogue introuvable.");
             if (id) {
-              const r = await t.q(`UPDATE stock_items SET name=$2, unit=$3, min_qty=$4, article_id=$5, active=coalesce($6, active) WHERE id=$1 RETURNING id`, [id, name, unit, minQty, input.articleId ?? null, input.active ?? null]);
+              const r = await t.q(`UPDATE stock_items SET name=$2, unit=$3, min_qty=$4, active=coalesce($5, active) WHERE id=$1 RETURNING id`, [id, name, unit, minQty, input.active ?? null]);
               if (!r.length) throw fail("Article de stock introuvable.", "NOT_FOUND");
             } else {
-              id = (await t.q1<Row>(`INSERT INTO stock_items (name, unit, min_qty, article_id) VALUES ($1,$2,$3,$4) RETURNING id`, [name, unit, minQty, input.articleId ?? null]))!.id;
+              id = (await t.q1<Row>(`INSERT INTO stock_items (name, unit, min_qty) VALUES ($1,$2,$3) RETURNING id`, [name, unit, minQty]))!.id;
+            }
+            if (links) {
+              const known = new Set((await t.q<Row>(`SELECT id FROM articles WHERE id = ANY($1::int[])`, [[...links.keys()]])).map((a) => a.id));
+              if (known.size !== links.size) throw fail("Article du catalogue introuvable.");
+              await t.q(`DELETE FROM stock_item_articles WHERE stock_item_id = $1`, [id]);
+              for (const [articleId, perUnit] of links) await t.q(`INSERT INTO stock_item_articles (stock_item_id, article_id, per_unit) VALUES ($1,$2,$3)`, [id, articleId, perUnit]);
             }
             await logEvent(t, { actorId: u.id, action: "STOCK", message: `Stock : article « ${name} » ${input.id ? "modifié" : "créé"}` });
             return t.q1(`${STOCK_SELECT} WHERE s.id = $1`, [id]);
           }),
-        "Un article de stock porte déjà ce nom, ou cet article du catalogue est déjà relié à un autre.",
+        "Un article de stock porte déjà ce nom.",
       );
     },
 
@@ -930,7 +942,14 @@ export const resolvers = {
       const supplier = cleanText(input.supplier, 80, "Le fournisseur")!;
       const note = cleanText(input.note, 300, "La note", false);
       const date = oneDate(input.date);
-      const lines = (input.lines as Row[]).map((l) => ({ itemId: l.stockItemId as number, qty: cleanNum(l.qty, 1e6, "Quantité"), price: cleanNum(l.unitPrice, 1e6, "Prix unitaire", true) }));
+      const lines = (input.lines as Row[]).map((l) => ({
+        itemId: (l.stockItemId ?? null) as number | null,
+        // article saisi directement sur la facture : créé à l'enregistrement (ou retrouvé s'il existe déjà sous ce nom)
+        newName: l.stockItemId ? null : cleanText(l.newName, 80, "Le nom de l'article"),
+        newUnit: l.stockItemId ? null : cleanText(l.newUnit ?? "kg", 20, "L'unité"),
+        qty: cleanNum(l.qty, 1e6, "Quantité"),
+        price: cleanNum(l.unitPrice, 1e6, "Prix unitaire", true),
+      }));
       if (!lines.length) throw fail("Ajoutez au moins une ligne à la facture.");
       if (lines.length > 100) throw fail("Trop de lignes sur une facture.");
       const total = Math.round(lines.reduce((n, l) => n + l.qty * l.price, 0) * 1000) / 1000;
@@ -938,7 +957,16 @@ export const resolvers = {
         () =>
           tx(async (t) => {
             const v = await t.q1<Row>(`INSERT INTO invoices (number, supplier, invoice_date, note, total, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [number, supplier, date, note, total, u.id]);
-            for (const l of lines.sort((a, b) => a.itemId - b.itemId)) {
+            let created = 0;
+            for (const l of lines) {
+              if (l.itemId) continue;
+              const ex = await t.q1<Row>(`SELECT id FROM stock_items WHERE lower(name) = lower($1)`, [l.newName]);
+              if (!ex) created++;
+              l.itemId = ex?.id ?? (await t.q1<Row>(`INSERT INTO stock_items (name, unit) VALUES ($1,$2) RETURNING id`, [l.newName, l.newUnit]))!.id;
+            }
+            if (created) await logEvent(t, { actorId: u.id, action: "STOCK", message: `Stock : ${created} article${created > 1 ? "s" : ""} créé${created > 1 ? "s" : ""} depuis la facture ${number}` });
+            const rows = lines.map((l) => ({ ...l, itemId: l.itemId as number })).sort((a, b) => a.itemId - b.itemId);
+            for (const l of rows) {
               await t.q(`INSERT INTO invoice_lines (invoice_id, stock_item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`, [v!.id, l.itemId, l.qty, l.price]);
               await moveStock(t, { itemId: l.itemId, qty: l.qty, kind: "FACTURE", date, unitCost: l.price, invoiceId: v!.id, note: `Facture ${number} — ${supplier}`, actorId: u.id });
               await t.q(`UPDATE stock_items SET last_price = $2 WHERE id = $1`, [l.itemId, l.price]);

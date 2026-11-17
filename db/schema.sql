@@ -192,3 +192,19 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS stock_movements_item_idx ON stock_movements (stock_item_id, id DESC);
+
+-- Un article de stock (ex. escalope, en kg) sert à plusieurs articles du catalogue, chacun avec son rendement :
+-- `per_unit` = nombre d'unités de l'article du catalogue obtenues avec 1 unité de stock (12 brochettes = 1 kg).
+-- À la livraison, la quantité livrée ÷ per_unit sort du stock.
+CREATE TABLE IF NOT EXISTS stock_item_articles (
+  id            SERIAL PRIMARY KEY,
+  stock_item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  article_id    INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  per_unit      NUMERIC(14,3) NOT NULL DEFAULT 1 CHECK (per_unit > 0),
+  UNIQUE (stock_item_id, article_id)
+);
+CREATE INDEX IF NOT EXISTS stock_item_articles_article_idx ON stock_item_articles (article_id);
+-- reprise de l'ancien lien unique (1 pour 1)
+INSERT INTO stock_item_articles (stock_item_id, article_id, per_unit)
+  SELECT id, article_id, 1 FROM stock_items WHERE article_id IS NOT NULL ON CONFLICT DO NOTHING;
+UPDATE stock_items SET article_id = NULL WHERE article_id IS NOT NULL;

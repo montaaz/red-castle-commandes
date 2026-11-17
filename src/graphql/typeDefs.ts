@@ -303,12 +303,19 @@ export const typeDefs = /* GraphQL */ `
     active: Boolean
   }
 
+  "Lien stock → catalogue : avec 1 unité de stock on obtient perUnit unités de l'article."
+  type StockLink {
+    articleId: Int!
+    articleName: String!
+    icon: String!
+    unit: String!
+    perUnit: Float!
+  }
   type StockItem {
     id: Int!
     name: String!
     unit: String!
-    articleId: Int
-    articleName: String
+    links: [StockLink!]!
     quantity: Float!
     minQty: Float!
     avgCost: Float!
@@ -364,11 +371,19 @@ export const typeDefs = /* GraphQL */ `
     name: String!
     unit: String!
     minQty: Float
-    articleId: Int
+    "Articles du catalogue fabriqués avec cet article de stock (remplace la liste existante si fourni)."
+    links: [StockLinkInput!]
     active: Boolean
   }
+  input StockLinkInput {
+    articleId: Int!
+    perUnit: Float!
+  }
   input InvoiceLineInput {
-    stockItemId: Int!
+    "Article de stock existant — ou, à défaut, newName/newUnit pour le créer en même temps que la facture."
+    stockItemId: Int
+    newName: String
+    newUnit: String
     qty: Float!
     unitPrice: Float!
   }
