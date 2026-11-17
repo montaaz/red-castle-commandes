@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
-import { X, Loader2, ShieldAlert, Moon, Sun } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { X, Loader2, ShieldAlert, Moon, Sun, Eye, EyeOff } from "lucide-react";
 import { useTheme } from "@/lib/theme";
 import { STATUS, type Status } from "@/lib/format";
 import { useApp, type Me } from "./app-context";
@@ -58,6 +59,20 @@ export function StatusBadge({ status, kitchen = false, className = "" }: { statu
 }
 
 /** Le titre visible est dans la barre du haut ; ici ne restent que le contexte et les actions de la page. */
+/** Champ de mot de passe avec un œil pour afficher ce que l'on tape. */
+export function PasswordInput({ className = "", ...props }: Omit<React.InputHTMLAttributes<HTMLInputElement>, "type">) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="relative">
+      <input {...props} type={shown ? "text" : "password"} autoCapitalize="none" autoCorrect="off" spellCheck={false} className={`input !pr-12 ${className}`} />
+      <button type="button" onClick={() => setShown(!shown)} aria-pressed={shown} aria-label={shown ? "Masquer le mot de passe" : "Afficher le mot de passe"} title={shown ? "Masquer" : "Afficher"}
+        className="absolute top-1/2 right-1.5 grid size-9 -translate-y-1/2 cursor-pointer place-items-center rounded-full text-mute transition hover:bg-white/10 hover:text-cream focus-visible:outline-2 focus-visible:outline-crimson-400">
+        {shown ? <EyeOff className="size-[18px]" /> : <Eye className="size-[18px]" />}
+      </button>
+    </div>
+  );
+}
+
 export function PageHeader({ eyebrow, title, children }: { eyebrow?: string; title: string; children?: React.ReactNode }) {
   if (!children) return <h1 className="sr-only">{title}</h1>;
   return (
@@ -68,6 +83,8 @@ export function PageHeader({ eyebrow, title, children }: { eyebrow?: string; tit
     </div>
   );
 }
+
+const noSubscribe = () => () => {};
 
 export function Modal({
   open,
@@ -99,9 +116,10 @@ export function Modal({
       document.body.style.overflow = "";
     };
   }, [open, onClose]);
+  const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
   if (!open) return null;
   const w = { sm: "sm:max-w-md", md: "sm:max-w-xl", lg: "sm:max-w-3xl" }[size];
-  return (
+  const panel = (
     <div className={`no-print fixed inset-0 z-50 flex ${side ? "justify-end" : "items-end justify-center sm:items-center sm:p-4"}`}>
       <button aria-label="Fermer" className="animate-fade absolute inset-0 cursor-default scrim backdrop-blur-md" onClick={onClose} />
       <div
@@ -126,6 +144,10 @@ export function Modal({
       </div>
     </div>
   );
+  // Rendue tout en haut de la page (ou dans l'élément en plein écran) : une fenêtre ouverte depuis un bloc
+  // qui a son propre empilement — la scène « Live » — passait sinon sous la barre du haut.
+  // Pendant le tout premier affichage (rendu serveur), elle reste à sa place pour que les deux rendus coïncident.
+  return hydrated ? createPortal(panel, document.fullscreenElement ?? document.body) : panel;
 }
 
 /** Garde d'affichage : les données restent protégées côté serveur, ceci évite juste une page vide. */

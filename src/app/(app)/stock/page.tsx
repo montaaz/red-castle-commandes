@@ -1,6 +1,6 @@
 "use client";
-import { useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, ClipboardCheck, Factory, FileText, Pencil, Plus, Trash2, Warehouse } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ArrowRight, ClipboardCheck, Factory, FileText, Pencil, Plus, Search, Trash2, Warehouse } from "lucide-react";
 import { gql, useQuery } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { Select, Combo } from "@/components/select";
@@ -44,8 +44,8 @@ export default function StockPage() {
 }
 
 type ItemForm = { id: number | null; name: string; unit: string; minQty: string; links: { articleId: number; perUnit: string }[]; active: boolean };
-type Line = { stockItemId: number | null; qty: string; unitPrice: string; isNew: boolean; newName: string; newUnit: string };
-const NEW = -1; // choix « créer un nouvel article » dans la liste
+/** Ligne de facture : on tape le nom ; s'il correspond à un article du stock il est repris, sinon il sera créé. */
+type Line = { name: string; unit: string; qty: string; unitPrice: string };
 type InvoiceForm = { number: string; supplier: string; date: string; note: string; lines: Line[] };
 type Transform = { recipe: Recipe; inputQty: string; outputQty: string; date: string };
 
@@ -63,6 +63,11 @@ function Stock() {
   const [count, setCount] = useState<{ item: Item; quantity: string; note: string } | null>(null);
   const [openInvoice, setOpenInvoice] = useState<number | null>(null);
   const [confirmDel, setConfirmDel] = useState<number | null>(null);
+  // filtre de la liste du stock (aussi rempli par la recherche générale : /stock?q=article)
+  const [find, setFind] = useState("");
+  useEffect(() => { const q = new URLSearchParams(window.location.search).get("q"); if (q) setFind(q); }, []);
+  // inventaire complet : quantité comptée par article (vide = pas encore compté), filtre et note
+  const [inv, setInv] = useState<{ counted: Record<number, string>; search: string; note: string } | null>(null);
 
   const items = useMemo(() => data?.stockItems ?? [], [data]);
   const active = items.filter((i) => i.active);
@@ -89,24 +94,37 @@ function Stock() {
     }
   };
 
-  /** Ligne vide ; sans aucun article en stock, on propose directement d'en créer un. */
-  const blankLine = (): Line => ({ stockItemId: null, qty: "", unitPrice: "", isNew: active.length === 0, newName: "", newUnit: "kg" });
+  const blankLine = (): Line => ({ name: "", unit: "kg", qty: "", unitPrice: "" });
+  /** Article du stock portant ce nom (sans tenir compte des majuscules). */
+  const findItem = (name: string) => active.find((i) => i.name.toLowerCase() === name.trim().toLowerCase());
+  // suggestions : d'abord les articles du stock, puis les noms du catalogue qui n'y sont pas encore
+  const nameOptions = useMemo(() => {
+    const inStock = active.map((i) => i.name);
+    const known = new Set(inStock.map((n) => n.toLowerCase()));
+    return [...inStock, ...(cat?.articles ?? []).filter((a) => a.active && a.kind === "PRODUIT" && !known.has(a.name.toLowerCase())).map((a) => a.name)];
+  }, [active, cat]);
 
   const invoiceTotal = invoice ? invoice.lines.reduce((n, l) => n + (num(l.qty) || 0) * (num(l.unitPrice) || 0), 0) : 0;
   const saveInvoice = () => {
     if (!invoice) return;
     const lines = invoice.lines
-      .filter((l) => (l.isNew ? l.newName.trim() : l.stockItemId) && num(l.qty) > 0)
-      .map((l) => (l.isNew ? { newName: l.newName.trim(), newUnit: l.newUnit.trim() || "kg", qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 } : { stockItemId: l.stockItemId, qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 }));
+      .filter((l) => l.name.trim() && num(l.qty) > 0)
+      .map((l) => {
+        const it = findItem(l.name);
+        const base = { qty: num(l.qty), unitPrice: num(l.unitPrice) || 0 };
+        return it ? { stockItemId: it.id, ...base } : { newName: l.name.trim(), newUnit: l.unit.trim() || "kg", ...base };
+      });
     if (!lines.length) return setFormError("Ajoutez au moins une ligne avec un article et une quantité.");
     void run(`mutation($input: InvoiceInput!) { saveInvoice(input: $input) { id } }`, { input: { number: invoice.number, supplier: invoice.supplier, date: invoice.date, note: invoice.note || null, lines } }, "Facture enregistrée — stock mis à jour", () => setInvoice(null));
   };
 
+  const plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const shown = items.filter((i) => !find.trim() || plain(`${i.name} ${i.links.map((l) => l.articleName).join(" ")}`).includes(plain(find.trim())));
   const tabs = [
-    ["stock", "Stock", Warehouse, low.length],
-    ["factures", "Factures", FileText, 0],
-    ["transfo", "Transformations", Factory, 0],
-    ["moves", "Mouvements", ClipboardCheck, 0],
+    ["stock", "Stock", "Stock", Warehouse, low.length],
+    ["factures", "Factures", "Factures", FileText, 0],
+    ["transfo", "Transformations", "Transfo.", Factory, 0],
+    ["moves", "Mouvements", "Mouvem.", ClipboardCheck, 0],
   ] as const;
 
   if (loading && !data) return <Loading label="Chargement du stock…" />;
@@ -123,47 +141,82 @@ function Stock() {
           ["Sous le seuil", String(low.length), low.length ? low.slice(0, 3).map((i) => i.name).join(", ") : "Rien à recommander"],
           ["Factures saisies", String(data?.invoices.length ?? 0), data?.invoices[0] ? `Dernière : ${day(data.invoices[0].date)}` : "Aucune pour le moment"],
         ].map(([label, value, hint], i) => (
-          <div key={label} className={`card p-4 ${i === 2 && low.length ? "!border-amber-400/70" : ""}`}>
+          <div key={label} className={`card min-w-0 p-3.5 sm:p-4 ${i === 2 && low.length ? "!border-amber-400/70" : ""}`}>
             <p className="text-xs font-medium text-cream/90">{label}</p>
-            <p className="mt-3 text-[1.7rem] leading-none font-bold tracking-tight text-cream tabular-nums">{value}</p>
-            <p className="mt-1.5 truncate text-[11px] text-mute">{hint}</p>
+            <p className="mt-3 text-[1.25rem] leading-none font-bold tracking-tight whitespace-nowrap text-cream tabular-nums min-[400px]:text-[1.45rem] sm:text-[1.7rem]">{value}</p>
+            <p className="mt-1.5 line-clamp-2 text-[11px] text-mute sm:line-clamp-1">{hint}</p>
           </div>
         ))}
       </section>
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="seg flex flex-1 overflow-x-auto rounded-full p-1" role="tablist">
-          {tabs.map(([key, label, Icon, badge]) => (
-            <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
-              className={`flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold whitespace-nowrap transition ${tab === key ? "seg-active" : "text-mute hover:text-cream"}`}>
-              <Icon className="size-4" /> {label}
-              {badge > 0 && <span className="grid size-5 place-items-center rounded-full bg-amber-400 text-[11px] font-bold text-ink-950">{badge}</span>}
+        {/* téléphone : 4 onglets sur toute la largeur (icône + libellé court) ; les actions passent en dessous */}
+        <div className="seg grid w-full grid-cols-4 gap-1 rounded-[1.4rem] p-1 lg:flex lg:w-auto lg:flex-1 lg:rounded-full" role="tablist">
+          {tabs.map(([key, label, short, Icon, badge]) => (
+            <button key={key} role="tab" aria-selected={tab === key} aria-label={label} onClick={() => setTab(key)}
+              className={`relative flex min-h-13 min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl px-1 text-[11px] font-semibold whitespace-nowrap transition sm:min-h-11 sm:flex-row sm:gap-2 sm:rounded-full sm:px-3 sm:text-sm lg:flex-1 ${tab === key ? "seg-active" : "text-mute hover:text-cream"}`}>
+              <Icon className="size-4 shrink-0" /> <span className="sm:hidden">{short}</span><span className="hidden sm:inline">{label}</span>
+              {badge > 0 && <span className="absolute top-1 right-1 grid size-[1.1rem] place-items-center rounded-full bg-amber-400 text-[10px] font-bold text-ink-950 sm:static sm:size-5 sm:text-[11px]">{badge}</span>}
             </button>
           ))}
         </div>
-        {tab === "stock" && <button className="btn-primary" onClick={() => { setFormError(null); setItemForm({ id: null, name: "", unit: "kg", minQty: "", links: [], active: true }); }}><Plus className="size-4" /> Nouvel article</button>}
-        {tab === "factures" && <button className="btn-primary" onClick={() => { setFormError(null); setInvoice({ number: "", supplier: "", date: today(), note: "", lines: [blankLine()] }); }}><Plus className="size-4" /> Nouvelle facture</button>}
-        {tab === "transfo" && <button className="btn-primary" disabled={active.length < 2} onClick={() => { setFormError(null); setRecipe({ inputItemId: null, outputItemId: null, ratio: "" }); }}><Plus className="size-4" /> Nouvelle recette</button>}
+        {(tab === "stock" || tab === "moves") && <button className="btn-gold flex-1 whitespace-nowrap lg:flex-none" disabled={!active.length} onClick={() => { setFormError(null); setInv({ counted: {}, search: "", note: "" }); }}><ClipboardCheck className="size-4" /> Faire l'inventaire</button>}
+        {tab === "stock" && <button className="btn-primary flex-1 whitespace-nowrap lg:flex-none" onClick={() => { setFormError(null); setItemForm({ id: null, name: "", unit: "kg", minQty: "", links: [], active: true }); }}><Plus className="size-4" /> Nouvel article</button>}
+        {tab === "factures" && <button className="btn-primary flex-1 lg:flex-none" onClick={() => { setFormError(null); setInvoice({ number: "", supplier: "", date: today(), note: "", lines: [blankLine()] }); }}><Plus className="size-4" /> Nouvelle facture</button>}
+        {tab === "transfo" && <button className="btn-primary flex-1 lg:flex-none" disabled={active.length < 2} onClick={() => { setFormError(null); setRecipe({ inputItemId: null, outputItemId: null, ratio: "" }); }}><Plus className="size-4" /> Nouvelle recette</button>}
       </div>
 
       {/* ── stock ── */}
       {tab === "stock" && (items.length === 0 ? (
         <Empty icon="📦" title="Aucun article en stock" hint="Créez vos matières premières (escalope, farine…) et vos produits finis (brochettes…), puis saisissez les factures d'achat : les quantités entrent en stock toutes seules." />
       ) : (
-        <div className="card overflow-x-auto">
+        <>
+        <div className="relative mb-3">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-mute" />
+          <input className="input !pl-10" placeholder="Rechercher un article du stock…" aria-label="Rechercher un article du stock" value={find} onChange={(e) => setFind(e.target.value)} />
+        </div>
+        {shown.length === 0 && <Empty icon="🔎" title="Aucun article trouvé" hint="Essayez un autre mot." />}
+        {/* téléphone : une carte par article, sans défilement horizontal */}
+        <ul className="space-y-2.5 md:hidden">
+          {shown.map((i) => (
+            <li key={i.id} className={`card p-3.5 ${i.low ? "!border-amber-400/60" : ""} ${i.active ? "" : "opacity-50"}`}>
+              <div className="flex items-start justify-between gap-3">
+                <p className="min-w-0 text-[15px] leading-snug font-semibold break-words text-cream" dir="auto">{i.name}</p>
+                <p className="shrink-0 text-right whitespace-nowrap">
+                  <span className={`text-xl leading-none font-bold tabular-nums ${i.quantity < 0 ? "text-crimson-400" : i.low ? "text-amber-300" : "text-cream"}`}>{fmtQty(i.quantity)}</span> <span className="text-xs text-mute">{i.unit}</span>
+                </p>
+              </div>
+              {i.low && <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-amber-300"><AlertTriangle className="size-3 shrink-0" /> {i.quantity < 0 ? "Stock négatif : inventaire à faire" : "À recommander"}</p>}
+              <p className="mt-1.5 text-xs leading-relaxed text-mute">
+                {i.links.length ? <>Sort du stock à chaque livraison de : {i.links.map((l, n) => <span key={l.articleId} dir="auto">{n > 0 && " · "}<b className="font-semibold text-cream">{l.articleName}</b> ({fmtQty(l.perUnit)} {l.unit} = 1 {i.unit})</span>)}</> : made.has(i.id) ? "Produit fabriqué à la cuisine" : "Matière première"}
+                {!i.active && " · désactivé"}
+              </p>
+              <dl className="mt-3 grid grid-cols-[0.7fr_1fr_1.2fr] gap-1 rounded-xl border border-white/12 bg-black/20 px-1.5 py-2.5 text-center">
+                <div className="min-w-0"><dt className="text-[10px] font-semibold tracking-wider text-mute uppercase">Seuil</dt><dd className="mt-0.5 text-[13px] whitespace-nowrap text-cream tabular-nums">{i.minQty ? fmtQty(i.minQty) : "—"}</dd></div>
+                <div className="min-w-0"><dt className="text-[10px] font-semibold tracking-wider text-mute uppercase">Coût moyen</dt><dd className="mt-0.5 text-[13px] whitespace-nowrap text-cream tabular-nums">{i.avgCost ? money(i.avgCost) : "—"}</dd></div>
+                <div className="min-w-0"><dt className="text-[10px] font-semibold tracking-wider text-mute uppercase">Valeur</dt><dd className="mt-0.5 text-[13px] font-semibold whitespace-nowrap text-cream tabular-nums">{money(i.value)}</dd></div>
+              </dl>
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <button className="btn-ghost !min-h-11" onClick={() => { setFormError(null); setCount({ item: i, quantity: String(i.quantity).replace(".", ","), note: "" }); }}><ClipboardCheck className="size-4" /> Inventaire</button>
+                <button className="btn-ghost !min-h-11" onClick={() => { setFormError(null); setItemForm({ id: i.id, name: i.name, unit: i.unit, minQty: i.minQty ? String(i.minQty).replace(".", ",") : "", links: i.links.map((l) => ({ articleId: l.articleId, perUnit: String(l.perUnit).replace(".", ",") })), active: i.active }); }}><Pencil className="size-4" /> Modifier</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <div className={`card overflow-x-auto ${shown.length ? "hidden md:block" : "hidden"}`}>
           <table className="w-full min-w-[720px] text-sm">
             <thead>
               <tr className="border-b border-white/12 text-left text-[11px] tracking-wider text-mute uppercase">
                 <th className="px-4 py-3 font-semibold">Article</th>
                 <th className="px-3 py-3 text-right font-semibold">En stock</th>
                 <th className="px-3 py-3 text-right font-semibold">Seuil</th>
-                <th className="px-3 py-3 text-right font-semibold">Coût moyen</th>
+                <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Coût moyen</th>
                 <th className="px-3 py-3 text-right font-semibold">Valeur</th>
                 <th className="w-28 px-3 py-3" />
               </tr>
             </thead>
             <tbody>
-              {items.map((i) => (
+              {shown.map((i) => (
                 <tr key={i.id} className={`border-t border-white/12 ${i.active ? "" : "opacity-50"}`}>
                   <td className="px-4 py-3">
                     <p className="font-semibold text-cream" dir="auto">{i.name}</p>
@@ -172,13 +225,13 @@ function Stock() {
                       {!i.active && " · désactivé"}
                     </p>
                   </td>
-                  <td className="px-3 py-3 text-right">
+                  <td className="px-3 py-3 text-right whitespace-nowrap">
                     <span className={`text-base font-bold tabular-nums ${i.quantity < 0 ? "text-crimson-400" : i.low ? "text-amber-300" : "text-cream"}`}>{fmtQty(i.quantity)}</span> <span className="text-xs text-mute">{i.unit}</span>
                     {i.low && <span className="mt-0.5 flex items-center justify-end gap-1 text-[11px] font-semibold text-amber-300"><AlertTriangle className="size-3" /> {i.quantity < 0 ? "négatif : inventaire à faire" : "à recommander"}</span>}
                   </td>
                   <td className="px-3 py-3 text-right text-mute tabular-nums">{fmtQty(i.minQty)}</td>
-                  <td className="px-3 py-3 text-right text-cream tabular-nums">{i.avgCost ? money(i.avgCost) : "—"}</td>
-                  <td className="px-3 py-3 text-right font-semibold text-cream tabular-nums">{money(i.value)}</td>
+                  <td className="px-3 py-3 text-right whitespace-nowrap text-cream tabular-nums">{i.avgCost ? money(i.avgCost) : "—"}</td>
+                  <td className="px-3 py-3 text-right font-semibold whitespace-nowrap text-cream tabular-nums">{money(i.value)}</td>
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1.5">
                       <button className="btn-ghost !min-h-10 !px-2.5" title="Inventaire : corriger la quantité comptée" aria-label={`Inventaire de ${i.name}`} onClick={() => { setFormError(null); setCount({ item: i, quantity: String(i.quantity).replace(".", ","), note: "" }); }}><ClipboardCheck className="size-4" /></button>
@@ -190,6 +243,7 @@ function Stock() {
             </tbody>
           </table>
         </div>
+        </>
       ))}
 
       {/* ── factures ── */}
@@ -204,22 +258,22 @@ function Stock() {
               <button className="flex w-full cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 p-4 text-left" onClick={() => setOpenInvoice(openInvoice === v.id ? null : v.id)} aria-expanded={openInvoice === v.id}>
                 <FileText className="size-5 shrink-0 text-mute" />
                 <span className="min-w-0 flex-1 basis-48">
-                  <span className="block truncate font-semibold text-cream">{v.supplier} <span className="font-mono text-xs text-mute">n° {v.number}</span></span>
+                  <span className="block font-semibold break-words text-cream">{v.supplier} <span className="font-mono text-xs whitespace-nowrap text-mute">n° {v.number}</span></span>
                   <span className="block text-xs text-mute">{day(v.date)} · {v.lines.length} ligne{v.lines.length > 1 ? "s" : ""}{v.createdByName ? ` · saisie par ${v.createdByName}` : ""}</span>
                 </span>
-                <span className="text-lg font-bold text-cream tabular-nums">{money(v.total)}</span>
+                <span className="ml-auto text-lg font-bold whitespace-nowrap text-cream tabular-nums">{money(v.total)}</span>
               </button>
               {openInvoice === v.id && (
                 <div className="border-t border-white/12 bg-black/20 p-4">
                   <table className="w-full text-sm">
-                    <thead><tr className="text-left text-[11px] tracking-wider text-mute uppercase"><th className="pb-2 font-semibold">Article</th><th className="pb-2 text-right font-semibold">Quantité</th><th className="pb-2 text-right font-semibold">Prix unitaire</th><th className="pb-2 text-right font-semibold">Total</th></tr></thead>
+                    <thead><tr className="text-left text-[11px] tracking-wider text-mute uppercase"><th className="pb-2 font-semibold">Article</th><th className="hidden pb-2 text-right font-semibold sm:table-cell">Quantité</th><th className="hidden pb-2 text-right font-semibold sm:table-cell">Prix unitaire</th><th className="pb-2 text-right font-semibold">Total</th></tr></thead>
                     <tbody>
                       {v.lines.map((l) => (
                         <tr key={l.id} className="border-t border-white/12">
-                          <td className="py-2 text-cream" dir="auto">{l.name}</td>
-                          <td className="py-2 text-right tabular-nums">{fmtQty(l.qty)} <span className="text-xs text-mute">{l.unit}</span></td>
-                          <td className="py-2 text-right tabular-nums">{money(l.unitPrice)}</td>
-                          <td className="py-2 text-right font-semibold tabular-nums">{money(l.qty * l.unitPrice)}</td>
+                          <td className="py-2 pr-2 text-cream"><span dir="auto">{l.name}</span><span className="block text-xs text-mute tabular-nums sm:hidden">{fmtQty(l.qty)} {l.unit} × {money(l.unitPrice)}</span></td>
+                          <td className="hidden py-2 text-right tabular-nums sm:table-cell">{fmtQty(l.qty)} <span className="text-xs text-mute">{l.unit}</span></td>
+                          <td className="hidden py-2 text-right tabular-nums sm:table-cell">{money(l.unitPrice)}</td>
+                          <td className="py-2 text-right font-semibold whitespace-nowrap tabular-nums">{money(l.qty * l.unitPrice)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -252,7 +306,7 @@ function Stock() {
       {tab === "transfo" && ((data?.recipes.length ?? 0) === 0 ? (
         <Empty icon="🍢" title="Aucune recette" hint="Une recette dit combien on obtient à partir d'une matière : par exemple 1 kg d'escalope → 12 brochettes. Ensuite, « Transformer » retire la matière du stock et ajoute le produit obtenu." />
       ) : (
-        <ul className="grid gap-3 lg:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {data!.recipes.map((r) => (
             <li key={r.id} className="card flex flex-col gap-3 p-4">
               <div className="flex items-center gap-3">
@@ -283,7 +337,24 @@ function Stock() {
       {tab === "moves" && ((data?.stockMovements.length ?? 0) === 0 ? (
         <Empty icon="📒" title="Aucun mouvement" hint="Chaque entrée et sortie de stock apparaîtra ici : factures, transformations, livraisons, inventaires." />
       ) : (
-        <div className="card overflow-x-auto">
+        <>
+        <ul className="card divide-y divide-white/12 md:hidden">
+          {data!.stockMovements.map((m) => (
+            <li key={m.id} className="p-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <p className="min-w-0 text-[15px] leading-snug font-semibold break-words text-cream" dir="auto">{m.name}</p>
+                <p className={`shrink-0 text-base font-bold whitespace-nowrap tabular-nums ${m.qty >= 0 ? "text-emerald-300" : "text-rose-300"}`}>{m.qty >= 0 ? "+" : "−"}{fmtQty(Math.abs(m.qty))} <span className="text-xs font-normal text-mute">{m.unit}</span></p>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mute">
+                <span className={`rounded-full border px-2 py-0.5 font-semibold whitespace-nowrap ${KIND[m.kind]?.chip ?? ""}`}>{KIND[m.kind]?.label ?? m.kind}</span>
+                <span className="whitespace-nowrap tabular-nums">{day(m.date)}</span>
+                <span className="ml-auto whitespace-nowrap">Solde <b className="text-cream tabular-nums">{fmtQty(m.balanceAfter)}</b> {m.unit}</span>
+              </div>
+              {(m.note || m.actorName) && <p className="mt-1.5 text-xs leading-relaxed break-words text-mute">{m.note}{m.note && m.actorName ? " · " : ""}{m.actorName}</p>}
+            </li>
+          ))}
+        </ul>
+        <div className="card hidden overflow-x-auto md:block">
           <table className="w-full min-w-[720px] text-sm">
             <thead><tr className="border-b border-white/12 text-left text-[11px] tracking-wider text-mute uppercase"><th className="px-4 py-3 font-semibold">Date</th><th className="px-3 py-3 font-semibold">Type</th><th className="px-3 py-3 font-semibold">Article</th><th className="px-3 py-3 text-right font-semibold">Mouvement</th><th className="px-3 py-3 text-right font-semibold">Solde</th><th className="px-4 py-3 font-semibold">Détail</th></tr></thead>
             <tbody>
@@ -300,6 +371,7 @@ function Stock() {
             </tbody>
           </table>
         </div>
+        </>
       ))}
 
       {/* ── fenêtres ── */}
@@ -359,7 +431,7 @@ function Stock() {
         footer={<><span className="mr-auto text-sm text-mute">Total <b className="text-lg text-cream tabular-nums">{money(invoiceTotal)}</b></span><button className="btn-ghost" onClick={() => setInvoice(null)}>Annuler</button><button className="btn-primary" disabled={busy} onClick={saveInvoice}>{busy && <Spinner className="!text-onbrand" />} Enregistrer la facture</button></>}>
         {invoice && (
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div><label className="label" htmlFor="iv-s">Fournisseur</label><Combo id="iv-s" required maxLength={80} value={invoice.supplier} onChange={(v) => setInvoice({ ...invoice, supplier: v })} options={suppliers} placeholder="ex. Boucherie Ben Ali" /></div>
               <div><label className="label" htmlFor="iv-n">N° de facture</label><input id="iv-n" className="input" required maxLength={40} value={invoice.number} onChange={(e) => setInvoice({ ...invoice, number: e.target.value })} /></div>
               <div><label className="label" htmlFor="iv-d">Date de la facture</label><input id="iv-d" type="date" className="input" required max={today()} value={invoice.date} onChange={(e) => setInvoice({ ...invoice, date: e.target.value })} /></div>
@@ -368,24 +440,27 @@ function Stock() {
               <p className="label">Articles reçus</p>
               <ul className="space-y-2">
                 {invoice.lines.map((l, i) => {
-                  const it = items.find((x) => x.id === l.stockItemId);
+                  const it = findItem(l.name);
                   const set = (patch: Partial<Line>) => setInvoice({ ...invoice, lines: invoice.lines.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+                  /** Nom tapé ou choisi : un article existant impose son unité et propose son dernier prix. */
+                  const setName = (name: string) => {
+                    const hit = findItem(name);
+                    set(hit ? { name, unit: hit.unit, unitPrice: l.unitPrice || (hit.lastPrice != null ? String(hit.lastPrice).replace(".", ",") : "") } : { name });
+                  };
                   return (
-                    <li key={i} className="grid grid-cols-2 items-end gap-2 rounded-xl border border-white/12 bg-black/20 p-2.5 sm:grid-cols-[1fr_6rem_7.5rem_6.5rem_2.75rem]">
-                      <div className="col-span-2 sm:col-span-1">
-                        {l.isNew ? (
-                          <div className="flex items-center gap-2">
-                            <input className="input min-w-0 flex-1" maxLength={80} placeholder="Nouvel article" aria-label="Nom du nouvel article" autoFocus={i > 0 || active.length > 0} value={l.newName} onChange={(e) => set({ newName: e.target.value })} />
-                            <div className="w-[5.5rem] shrink-0"><Combo maxLength={20} value={l.newUnit} onChange={(v) => set({ newUnit: v })} options={UNITS} /></div>
-                            {active.length > 0 && <button type="button" className="shrink-0 cursor-pointer text-xs font-semibold text-mute underline hover:text-cream" onClick={() => set({ isNew: false })}>existant</button>}
-                          </div>
-                        ) : (
-                        <Select ariaLabel="Article" value={l.stockItemId} onChange={(v) => v === NEW ? set({ isNew: true, stockItemId: null }) : set({ stockItemId: v, unitPrice: l.unitPrice || (items.find((x) => x.id === v)?.lastPrice != null ? String(items.find((x) => x.id === v)!.lastPrice).replace(".", ",") : "") })} options={[{ value: NEW, label: "+ Créer un nouvel article…", hint: "Il sera ajouté au stock avec cette facture" }, ...itemOptions]} placeholder="Choisir un article…" />
+                    <li key={i} className="grid grid-cols-3 items-start gap-2 rounded-xl border border-white/12 bg-black/20 p-2.5 sm:grid-cols-[1fr_5.5rem_6rem_7rem_6.5rem_2.75rem]">
+                      <div className="col-span-3 min-w-0 sm:col-span-1">
+                        <Combo maxLength={80} value={l.name} onChange={setName} options={nameOptions} placeholder="Rechercher ou saisir un article…" />
+                        {l.name.trim() !== "" && (
+                          <p className={`mt-1 px-1 text-[11px] font-semibold ${it ? "text-emerald-300" : "text-amber-300"}`}>
+                            {it ? `En stock : ${fmtQty(it.quantity)} ${it.unit}` : "Nouvel article — il sera créé avec cette facture"}
+                          </p>
                         )}
                       </div>
-                      <div><input className="input text-right" inputMode="decimal" placeholder={`Qté${l.isNew ? (l.newUnit ? ` (${l.newUnit})` : "") : it ? ` (${it.unit})` : ""}`} aria-label="Quantité" value={l.qty} onChange={(e) => set({ qty: e.target.value })} /></div>
+                      <div className={it ? "pointer-events-none opacity-60" : ""} title={it ? "Unité de l'article existant" : undefined}><Combo maxLength={20} value={l.unit} onChange={(v) => set({ unit: v })} options={UNITS} /></div>
+                      <div><input className="input text-right" inputMode="decimal" placeholder={`Qté${l.unit ? ` (${l.unit})` : ""}`} aria-label="Quantité" value={l.qty} onChange={(e) => set({ qty: e.target.value })} /></div>
                       <div><input className="input text-right" inputMode="decimal" placeholder="Prix unit." aria-label="Prix unitaire en dinars" value={l.unitPrice} onChange={(e) => set({ unitPrice: e.target.value })} /></div>
-                      <p className="self-center text-right text-sm font-semibold text-cream tabular-nums">{money((num(l.qty) || 0) * (num(l.unitPrice) || 0))}</p>
+                      <p className="col-span-2 self-center text-sm font-semibold whitespace-nowrap text-cream tabular-nums sm:col-span-1 sm:self-start sm:pt-3 sm:text-right"><span className="font-normal text-mute sm:hidden">Total ligne : </span>{money((num(l.qty) || 0) * (num(l.unitPrice) || 0))}</p>
                       <button className="btn-ghost !min-h-11 !px-0" aria-label="Retirer la ligne" disabled={invoice.lines.length === 1} onClick={() => setInvoice({ ...invoice, lines: invoice.lines.filter((_, j) => j !== i) })}><Trash2 className="size-4" /></button>
                     </li>
                   );
@@ -442,6 +517,55 @@ function Stock() {
             </div>
           );
         })()}
+      </Modal>
+
+      <Modal open={!!inv} onClose={() => setInv(null)} title="Inventaire du stock" eyebrow={`Comptage du ${day(today())}`} size="lg"
+        footer={inv && (() => {
+          const rows = active.filter((i) => (inv.counted[i.id] ?? "") !== "" && num(inv.counted[i.id]) >= 0);
+          const gaps = rows.filter((i) => Math.abs(num(inv.counted[i.id]) - i.quantity) > 0.0005);
+          const value = gaps.reduce((n, i) => n + (num(inv.counted[i.id]) - i.quantity) * i.avgCost, 0);
+          return (
+            <>
+              <span className="mr-auto text-sm text-mute">
+                <b className="text-cream">{rows.length}/{active.length}</b> comptés · <b className={gaps.length ? "text-amber-300" : "text-emerald-300"}>{gaps.length} écart{gaps.length > 1 ? "s" : ""}</b>
+                {gaps.length > 0 && <> · <b className={value < 0 ? "text-rose-300" : "text-emerald-300"}>{value < 0 ? "−" : "+"}{money(Math.abs(value))}</b></>}
+              </span>
+              <button className="btn-ghost" onClick={() => setInv(null)}>Annuler</button>
+              <button className="btn-primary" disabled={busy || !rows.length}
+                onClick={() => run(`mutation($l: [InventoryLineInput!]!, $n: String) { inventoryStock(lines: $l, note: $n) }`, { l: rows.map((i) => ({ itemId: i.id, quantity: num(inv.counted[i.id]) })), n: inv.note || null }, gaps.length ? `Inventaire enregistré — ${gaps.length} écart${gaps.length > 1 ? "s" : ""} corrigé${gaps.length > 1 ? "s" : ""}` : "Inventaire enregistré — aucun écart", () => setInv(null))}>
+                {busy && <Spinner className="!text-onbrand" />} Valider l&apos;inventaire
+              </button>
+            </>
+          );
+        })()}>
+        {inv && (
+          <div className="space-y-3">
+            <p className="text-sm text-mute">Saisissez pour chaque article la quantité réellement comptée. Les écarts sont calculés tout de suite ; à la validation, le stock est corrigé et tout est inscrit dans les mouvements. Un article laissé vide n&apos;est pas modifié.</p>
+            <div className="flex flex-wrap gap-2">
+              <input className="input min-w-40 flex-1" placeholder="Filtrer les articles…" aria-label="Filtrer les articles" value={inv.search} onChange={(e) => setInv({ ...inv, search: e.target.value })} />
+              <button className="btn-ghost" title="Remplit les cases vides avec la quantité théorique : il ne reste qu'à corriger les différences" onClick={() => setInv({ ...inv, counted: { ...Object.fromEntries(active.map((i) => [i.id, String(i.quantity).replace(".", ",")])), ...Object.fromEntries(Object.entries(inv.counted).filter(([, v]) => v !== "")) } })}>Tout conforme</button>
+            </div>
+            <ul className="divide-y divide-white/12 rounded-xl border border-white/12 bg-black/20">
+              {active.filter((i) => !inv.search || i.name.toLowerCase().includes(inv.search.toLowerCase())).map((i) => {
+                const raw = inv.counted[i.id] ?? "";
+                const diff = raw !== "" && num(raw) >= 0 ? Math.round((num(raw) - i.quantity) * 1000) / 1000 : null;
+                return (
+                  <li key={i.id} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 sm:grid-cols-[1fr_7rem_8rem_7rem]">
+                    <p className="min-w-0 truncate text-sm font-semibold text-cream" dir="auto">{i.name}</p>
+                    <p className="text-right text-xs text-mute sm:text-sm">Théorique <b className="text-cream tabular-nums">{fmtQty(i.quantity)}</b> {i.unit}</p>
+                    <input className={`input col-span-1 text-right font-bold ${diff != null && diff !== 0 ? "!border-amber-400/80" : ""}`} inputMode="decimal" placeholder="Compté" aria-label={`Quantité comptée de ${i.name} (${i.unit})`}
+                      value={raw} onChange={(e) => setInv({ ...inv, counted: { ...inv.counted, [i.id]: e.target.value.replace(/[^0-9.,]/g, "") } })} />
+                    <p className={`text-right text-sm font-bold tabular-nums ${diff == null ? "text-mute" : diff === 0 ? "text-emerald-300" : diff < 0 ? "text-rose-300" : "text-amber-300"}`}>
+                      {diff == null ? "—" : diff === 0 ? "conforme" : `${diff > 0 ? "+" : "−"}${fmtQty(Math.abs(diff))} ${i.unit}`}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+            <div><label className="label" htmlFor="inv-note">Note (facultatif)</label><input id="inv-note" className="input" maxLength={200} placeholder="ex. inventaire de fin de mois" value={inv.note} onChange={(e) => setInv({ ...inv, note: e.target.value })} /></div>
+            {formError && <ErrorBox message={formError} />}
+          </div>
+        )}
       </Modal>
 
       <Modal open={!!count} onClose={() => setCount(null)} title={count?.item.name ?? ""} eyebrow="Inventaire" size="sm"

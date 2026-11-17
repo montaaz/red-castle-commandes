@@ -120,7 +120,7 @@ export default function CommandesPage() {
     <>
       <PageHeader eyebrow={titles[me.role][0]} title={titles[me.role][1]} />
 
-      <div className="mb-5 flex gap-1 overflow-x-auto seg rounded-full p-1" role="tablist">
+      <div className={`seg mb-5 grid grid-cols-2 gap-1 p-1 sm:flex sm:rounded-full ${tabs.length > 2 ? "rounded-[1.4rem]" : "rounded-full"}`} role="tablist">
         {tabs.map((t) => {
           const n = countOf(t);
           const on = t.key === current.key;
@@ -130,7 +130,7 @@ export default function CommandesPage() {
               role="tab"
               aria-selected={on}
               onClick={() => { setTab(t.key); setEverywhere(false); }}
-              className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold whitespace-nowrap transition ${
+              className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-2 text-[13px] font-semibold whitespace-nowrap transition sm:px-4 sm:text-sm ${
                 on ? "seg-active" : "text-mute hover:bg-white/5 hover:text-cream"
               }`}
             >
@@ -170,7 +170,7 @@ export default function CommandesPage() {
       ) : orders.length === 0 ? (
         <Empty icon="🏰" title="Rien à afficher" hint={debounced || kind || pointId ? "Aucune commande ne correspond à ces filtres." : current.empty} />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {orders.map((o) => (
             <OrderCard
               key={o.id}

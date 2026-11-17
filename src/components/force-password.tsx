@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { KeyRound, LogOut } from "lucide-react";
 import { gql } from "@/lib/client";
+import { PasswordInput } from "@/components/ui";
 
 /** Affiché à la place de l'application tant que le mot de passe provisoire n'a pas été remplacé. */
 export function ForcePassword({ name }: { name: string }) {
@@ -36,9 +37,9 @@ export function ForcePassword({ name }: { name: string }) {
           </div>
         </div>
         <p className="text-sm text-mute">Bonjour {name}. Le mot de passe que l&apos;on vous a donné est provisoire : remplacez-le par un mot de passe connu de vous seul pour continuer.</p>
-        <div><label className="label" htmlFor="fp-c">Mot de passe provisoire</label><input id="fp-c" type="password" className="input" required autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
-        <div><label className="label" htmlFor="fp-n">Nouveau mot de passe (8 caractères minimum)</label><input id="fp-n" type="password" className="input" required minLength={8} autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
-        <div><label className="label" htmlFor="fp-n2">Confirmation</label><input id="fp-n2" type="password" className="input" required minLength={8} autoComplete="new-password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></div>
+        <div><label className="label" htmlFor="fp-c">Mot de passe provisoire</label><PasswordInput id="fp-c" required autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
+        <div><label className="label" htmlFor="fp-n">Nouveau mot de passe (8 caractères minimum)</label><PasswordInput id="fp-n" required minLength={8} autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
+        <div><label className="label" htmlFor="fp-n2">Confirmation</label><PasswordInput id="fp-n2" required minLength={8} autoComplete="new-password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></div>
         {error && <p role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>}
         <button className="btn-primary w-full !min-h-12" disabled={busy}>Enregistrer et me reconnecter</button>
         <button type="button" className="btn-ghost w-full" onClick={logout}><LogOut className="size-4" /> Se déconnecter</button>

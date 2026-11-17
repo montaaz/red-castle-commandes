@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { q1, tx } from "@/lib/db";
 import { clearFails, clientIp, deviceCookie, isLocked, readBody, recordFail, sameOrigin, sessionCookie, signSession } from "@/lib/auth";
 import { logEvent } from "@/lib/realtime";
+import { sealPassword } from "@/lib/vault";
 
 export const runtime = "nodejs";
 
@@ -29,8 +30,8 @@ export async function POST(req: Request) {
   const ipKey = `pw:${username}`;
   if (isLocked(key, ip === "direct" ? 10 : 6) || isLocked(ipKey, 30)) return NextResponse.json({ error: "Trop de tentatives. Réessayez dans une minute." }, { status: 429 });
 
-  const user = await q1<{ id: number; full_name: string; password_hash: string; point_id: number | null; session_version: number }>(
-    `SELECT id, full_name, password_hash, point_id, session_version FROM users WHERE username = $1 AND active`,
+  const user = await q1<{ id: number; full_name: string; password_hash: string; point_id: number | null; session_version: number; has_copy: boolean }>(
+    `SELECT id, full_name, password_hash, point_id, session_version, password_enc IS NOT NULL AS has_copy FROM users WHERE username = $1 AND active`,
     [username],
   );
   const ok = await bcrypt.compare(password, user?.password_hash ?? DUMMY);
@@ -42,6 +43,8 @@ export async function POST(req: Request) {
   clearFails(key);
   await tx(async (t) => {
     await t.q(`UPDATE users SET last_login_at = now() WHERE id = $1`, [user.id]);
+    // comptes créés avant la copie lisible : elle est enregistrée à la première connexion réussie
+    if (!user.has_copy) await t.q(`UPDATE users SET password_enc = $2 WHERE id = $1`, [user.id, sealPassword(password)]);
     await logEvent(t, { pointId: user.point_id, actorId: user.id, action: "LOGIN", message: `${user.full_name} s'est connecté (mot de passe)` });
   });
   const res = NextResponse.json({ ok: true });

@@ -48,26 +48,26 @@ function Structure() {
       {loading && !data ? (
         <Loading />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-2 2xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-2 2xl:grid-cols-3">
           {data?.points.map((p) => (
-            <section key={p.id} className="card-gold p-5">
+            <section key={p.id} className="card-gold min-w-0 p-4 sm:p-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <span className="grid size-11 shrink-0 place-items-center rounded-xl border border-gold-400/40 bg-crimson-600/30">
                     {p.kind === "CENTRALE" ? <ChefHat className="size-5 text-gold-200" /> : <Store className="size-5 text-gold-200" />}
                   </span>
                   <div className="min-w-0">
-                    <h2 className="truncate font-display text-2xl font-semibold">{p.name}</h2>
-                    <p className="truncate text-xs text-mute">{p.kind === "CENTRALE" ? "Cuisine centrale & dépôt" : "Point de vente"}{p.address ? ` · ${p.address}` : ""}</p>
+                    <h2 className="font-display text-xl leading-tight font-semibold break-words sm:text-2xl">{p.name}</h2>
+                    <p className="text-xs break-words text-mute">{p.kind === "CENTRALE" ? "Cuisine centrale & dépôt" : "Point de vente"}{p.address ? ` · ${p.address}` : ""}</p>
                   </div>
                 </div>
-                <button className="btn-ghost !min-h-10 !px-2.5" aria-label={`Modifier ${p.name}`} onClick={() => { setFormError(null); setPf({ id: p.id, name: p.name, address: p.address ?? "", orderDeadline: p.orderDeadline }); }}>
+                <button className="btn-ghost !min-h-10 shrink-0 !px-2.5" aria-label={`Modifier ${p.name}`} onClick={() => { setFormError(null); setPf({ id: p.id, name: p.name, address: p.address ?? "", orderDeadline: p.orderDeadline }); }}>
                   <Pencil className="size-4" />
                 </button>
               </div>
               {p.kind === "VENTE" && (
                 <>
-                  <p className="mt-4 flex items-center gap-2 rounded-xl border border-white/8 bg-ink-900/60 px-3.5 py-2.5 text-sm">
+                  <p className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-white/8 bg-ink-900/60 px-3.5 py-2.5 text-sm">
                     <AlarmClock className="size-4 text-gold-300" />
                     Heure limite de commande : <b className="text-cream tabular-nums">{p.orderDeadline}</b>
                   </p>
@@ -75,12 +75,12 @@ function Structure() {
                   <ul className="space-y-1.5">
                     {p.departments.map((d) => (
                       <li key={d.id} className={`flex items-center justify-between gap-2 rounded-xl border border-white/8 px-3 py-1.5 ${d.active ? "" : "opacity-50"}`}>
-                        <span className="truncate text-sm text-cream">
+                        <span className="min-w-0 truncate text-sm text-cream">
                           <span className="mr-2 text-lg">{d.icon}</span>
                           {d.name}
                           {!d.active && <span className="ml-2 text-xs text-rose-300">désactivé</span>}
                         </span>
-                        <button className="btn-ghost !min-h-9 !px-2" aria-label={`Modifier ${d.name}`} onClick={() => { setFormError(null); setDf({ id: d.id, pointId: p.id, name: d.name, icon: d.icon, active: d.active }); }}>
+                        <button className="btn-ghost !min-h-10 shrink-0 !px-2.5" aria-label={`Modifier ${d.name}`} onClick={() => { setFormError(null); setDf({ id: d.id, pointId: p.id, name: d.name, icon: d.icon, active: d.active }); }}>
                           <Pencil className="size-3.5" />
                         </button>
                       </li>

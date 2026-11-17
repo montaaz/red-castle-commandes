@@ -68,6 +68,7 @@ function Live() {
   const { data } = useQuery<Data>(Q, undefined, { pollMs: 45_000 });
   const stage = useRef<HTMLDivElement>(null);
   const canvasHost = useRef<HTMLDivElement>(null);
+  const mid = useRef<HTMLDivElement>(null);
   const scene = useRef<LiveScene | null>(null);
   const labels = useRef(new Map<string, HTMLElement>());
   const [ready, setReady] = useState(false);
@@ -146,13 +147,31 @@ function Live() {
 
   useEffect(() => scene.current?.setAutoRotate(rotate), [rotate, ready]);
   useEffect(() => scene.current?.setTheme(theme), [theme, ready]);
-  // le panneau masque la droite : la scène se recentre dans l'espace libre (sur grand écran seulement)
+  // La scène se cadre dans la zone laissée libre par l'interface : sous l'en-tête, au-dessus du parcours,
+  // et à gauche du panneau quand il tient à côté. Mesuré sur la page, donc juste à toutes les tailles d'écran.
   useEffect(() => {
-    const apply = () => scene.current?.setInset(panel && window.innerWidth >= 1100 ? 22 * 16 + 24 : 0);
+    const st = stage.current, m = mid.current;
+    if (!st || !m || !ready) return;
+    const apply = () => {
+      const W = st.clientWidth, H = st.clientHeight;
+      const alert = m.querySelector<HTMLElement>("[data-alert]");
+      const top = m.offsetTop + (alert ? alert.offsetHeight + 8 : 0);
+      // écran en hauteur (téléphone, tablette debout) : le panneau se pose en bas, la scène garde toute la largeur ;
+      // écran en largeur : il se met à droite s'il reste assez de place, sinon il passe par-dessus
+      const sheet = panel && W < 896 && window.matchMedia("(orientation: portrait)").matches;
+      const side = panel && !sheet && W >= 700;
+      const aside = m.querySelector<HTMLElement>("aside");
+      const right = side ? 22 * 16 + 24 : 0, bottom = H - m.offsetTop - m.offsetHeight + (sheet && aside ? aside.offsetHeight + 8 : 0);
+      // + 28 px en haut : l'étiquette de la Cuisine Centrale dépasse au-dessus du bâtiment
+      scene.current?.setInsets(top + 28, right, bottom);
+      // les étiquettes de la scène sont coupées au bord de la zone libre : jamais par-dessus l'interface
+      st.style.setProperty("--free", `inset(${top - 4}px ${right ? right - 8 : 0}px ${bottom - 4}px 0)`);
+    };
     apply();
-    window.addEventListener("resize", apply);
-    return () => window.removeEventListener("resize", apply);
-  }, [panel, ready]);
+    const ro = new ResizeObserver(apply);
+    ro.observe(st); ro.observe(m);
+    return () => ro.disconnect();
+  }, [panel, ready, data]); // eslint-disable-line react-hooks/exhaustive-deps
   // l'activité du Live ne montre que les commandes (pas les connexions ni la configuration)
   const feed = useMemo(() => (data?.events ?? []).filter((e) => e.orderId).slice(0, 30), [data]);
 
@@ -214,20 +233,20 @@ function Live() {
       ]
     : [];
 
-  const pipeline: { label: string; n: number; dot: string; view: OrdersView }[] = k
+  const pipeline: { label: string; short?: string; n: number; dot: string; view: OrdersView }[] = k
     ? [
         { label: "À valider", n: k.pendingValidation, dot: "bg-amber-400", view: kpis[1].view },
         { label: "À accepter", n: k.toAccept, dot: "bg-sky-400", view: kpis[2].view },
-        { label: "En préparation", n: k.inPreparation, dot: "bg-violet-400", view: kpis[3].view },
+        { label: "En préparation", short: "En prépa.", n: k.inPreparation, dot: "bg-violet-400", view: kpis[3].view },
         { label: "En livraison", n: k.inDelivery, dot: "bg-orange-400", view: kpis[4].view },
-        { label: "Reçues aujourd'hui", n: k.receivedToday, dot: "bg-emerald-400", view: kpis[5].view },
+        { label: "Reçues aujourd'hui", short: "Reçues", n: k.receivedToday, dot: "bg-emerald-400", view: kpis[5].view },
       ]
     : [];
 
   const ctl = (on: boolean) => `grid size-10 cursor-pointer place-items-center rounded-xl transition focus-visible:outline-2 focus-visible:outline-gold-400 ${on ? "bg-gold-400/20 text-gold-200" : "text-cream/90 hover:bg-white/8 hover:text-cream"}`;
 
   return (
-    <div ref={stage} className="fixed inset-x-3 top-[5.25rem] bottom-3 z-20 overflow-hidden rounded-[1.3rem] border border-white/20 bg-ink-950 shadow-2xl lg:left-[16.75rem] [&:fullscreen]:inset-0 [&:fullscreen]:rounded-none [&:fullscreen]:border-0">
+    <div ref={stage} className="@container fixed inset-x-3 top-[5.25rem] bottom-3 z-20 overflow-hidden rounded-[1.3rem] border border-white/20 bg-ink-950 shadow-2xl lg:left-[16.75rem] [&:fullscreen]:inset-0 [&:fullscreen]:rounded-none [&:fullscreen]:border-0">
       <div ref={canvasHost} className="absolute inset-0" />
       {/* vignette pour détacher les panneaux du décor */}
       <div className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(120% 90% at 50% 45%, transparent 55%, var(--vignette))" }} />
@@ -248,7 +267,7 @@ function Live() {
 
       {/* ── étiquettes accrochées à la scène ── */}
       {ready && data && (
-        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ clipPath: "var(--free)" }}>
           {salePoints.slice(0, 2).map((p) => {
             const mine = (data.todayStatus ?? []).filter((d) => d.pointId === p.id);
             const ok = mine.filter((d) => d.state === "DONE").length;
@@ -300,17 +319,21 @@ function Live() {
       )}
 
       {/* ── haut : marque + indicateurs ── */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col-reverse gap-2 p-3 sm:p-4 xl:flex-row xl:items-start">
-        <div className="pointer-events-auto flex min-w-0 items-stretch gap-2 overflow-x-auto pb-1 [scrollbar-width:none] xl:flex-1">
-          <div className={`flex shrink-0 items-center gap-3 rounded-2xl py-2 pr-4 pl-2 ${glass}`}>
-            <span className="grid size-10 place-items-center rounded-xl border border-gold-400/50 fill-crimson-deep"><Castle className="size-5 text-onbrand-gold" /></span>
-            <span>
+      {/* Une seule colonne : en-tête, puis zone centrale (alerte + panneau), puis parcours. Chaque bloc se place
+          sous le précédent quelle que soit sa hauteur — rien n'est posé à une distance fixe du haut. */}
+      <div className="pointer-events-none absolute inset-0 flex flex-col gap-2 p-3 sm:p-4">
+      <div className="flex shrink-0 flex-col-reverse gap-2 @min-[44rem]:flex-row @min-[44rem]:items-start">
+        <div data-ui className="pointer-events-auto flex min-w-0 flex-wrap items-stretch gap-2 @min-[44rem]:flex-1">
+          <div className={`flex min-w-0 items-center gap-2.5 rounded-2xl py-2 pr-3 pl-2 sm:gap-3 sm:pr-4 ${glass}`}>
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-gold-400/50 fill-crimson-deep"><Castle className="size-5 text-onbrand-gold" /></span>
+            <span className="min-w-0">
               <span className="block font-display text-lg leading-none font-bold tracking-wide whitespace-nowrap">Red Castle <span className="text-crimson-400">Live</span></span>
-              <span className="mt-0.5 block text-[11px] whitespace-nowrap text-mute">Bonjour {me.fullName.split(" ")[0]} · {done}/{total} départements ont commandé</span>
+              <span className="mt-0.5 block truncate text-[11px] text-mute"><span className="hidden @min-[80rem]:inline">Bonjour {me.fullName.split(" ")[0]} · </span>{done}/{total} départements ont commandé</span>
             </span>
           </div>
-          {kpis.map((x) => (
-            <button key={x.label} onClick={() => setView(x.view)} className={`flex shrink-0 cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left transition hover:border-gold-400/60 ${glass} ${x.alert ? "!border-crimson-500/60" : ""}`}>
+          {/* les étapes du parcours sont déjà en bas de l'écran : ici, elles ne s'ajoutent que sur les très grands écrans */}
+          {kpis.map((x, i) => (
+            <button key={x.label} onClick={() => setView(x.view)} className={`shrink-0 cursor-pointer ${i >= 1 && i <= 5 ? "hidden @min-[116rem]:flex" : "hidden @min-[66rem]:flex"} items-center gap-2.5 rounded-2xl px-3 py-2 text-left transition hover:border-gold-400/60 ${glass} ${x.alert ? "!border-crimson-500/60" : ""}`}>
               <span className={`grid size-9 place-items-center rounded-full ${x.alert ? "bg-crimson-500/20 text-crimson-400" : "bg-white/6 text-gold-300"}`}><x.icon className="size-4" /></span>
               <span>
                 <span className="block text-[9px] font-bold tracking-[0.14em] whitespace-nowrap text-mute uppercase">{x.label}</span>
@@ -319,7 +342,7 @@ function Live() {
             </button>
           ))}
         </div>
-        <div className={`pointer-events-auto flex shrink-0 items-center gap-1 self-end rounded-2xl p-1 xl:self-auto ${glass}`}>
+        <div className={`pointer-events-auto flex shrink-0 items-center gap-1 self-end rounded-2xl p-1 @min-[44rem]:self-auto ${glass}`}>
           <span className="hidden items-center gap-2 px-2.5 text-sm font-semibold text-cream sm:flex">
             <span className={`size-2 rounded-full ${live ? "animate-pulse-ring bg-emerald-400" : "bg-amber-400"}`} />
             <Clock />
@@ -333,15 +356,16 @@ function Live() {
         </div>
       </div>
 
+      <div ref={mid} className="relative flex min-h-0 flex-1 items-start">
       {lateDepts > 0 && (
-        <button onClick={() => { setTab("advice"); setPanel(true); }} className="animate-alarm absolute top-[8.6rem] left-3 xl:top-[4.9rem] flex cursor-pointer items-center gap-2 rounded-full border border-crimson-500/60 px-3 py-1.5 text-xs font-semibold text-strong sm:left-4">
-          <AlarmClock className="size-4 text-crimson-400" /> {lateDepts} département{lateDepts > 1 ? "s" : ""} en retard sur la commande du jour
+        <button onClick={() => { setTab("advice"); setPanel(true); }} data-alert className="animate-alarm pointer-events-auto flex [@media(max-height:480px)]:hidden max-w-full cursor-pointer items-center gap-2 rounded-full border border-crimson-500/60 px-3 py-1.5 text-left text-xs font-semibold text-strong">
+          <AlarmClock className="size-4 shrink-0 text-crimson-400" /> {lateDepts} département{lateDepts > 1 ? "s" : ""} en retard sur la commande du jour
         </button>
       )}
 
       {/* ── panneau droit : activité / conseiller ── */}
       {panel && (
-        <aside className={`absolute top-[8.6rem] right-3 bottom-24 xl:top-[4.9rem] flex w-[min(22rem,calc(100%-1.5rem))] flex-col rounded-2xl sm:right-4 ${glass}`}>
+        <aside className={`pointer-events-auto absolute inset-y-0 right-0 flex w-[min(22rem,100%)] flex-col rounded-2xl portrait:@max-[56rem]:inset-x-0 portrait:@max-[56rem]:top-auto portrait:@max-[56rem]:h-[max(55%,14rem)] portrait:@max-[56rem]:max-h-full portrait:@max-[56rem]:w-full ${glass}`}>
           <div className="grid grid-cols-2 gap-1 p-1.5" role="tablist">
             {([["feed", "Activité"], ["advice", "Conseiller"]] as const).map(([id, text]) => (
               <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
@@ -374,22 +398,26 @@ function Live() {
           </div>
         </aside>
       )}
+      </div>
 
       {/* ── bas : le parcours des commandes ── */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 sm:p-4">
-        <p className="mb-2 hidden text-[11px] text-mute md:block">Glisser : tourner · molette : zoom · clic droit : déplacer · clic sur un élément : voir ses commandes</p>
-        <ol className={`pointer-events-auto flex items-stretch overflow-x-auto rounded-2xl px-2 py-1.5 [scrollbar-width:none] ${glass}`}>
+      <div className="shrink-0">
+        <p className="mb-2 hidden text-[11px] text-mute [@media(min-width:768px)_and_(min-height:600px)]:block">Glisser : tourner · molette : zoom · clic droit : déplacer · clic sur un élément : voir ses commandes</p>
+        <ol className={`pointer-events-auto grid grid-cols-5 items-stretch rounded-2xl px-1 py-1.5 sm:flex sm:px-2 ${glass}`}>
           {pipeline.map((p, i) => (
-            <li key={p.label} className="flex min-w-28 flex-1 items-center">
-              {i > 0 && <span className="h-px w-3 shrink-0 bg-gradient-to-r from-gold-500/10 to-gold-500/60 sm:w-8" />}
-              <button onClick={() => setView(p.view)} className="flex flex-1 cursor-pointer items-center justify-center gap-2.5 rounded-xl px-2 py-1.5 transition hover:bg-white/6">
-                <span className={`size-2.5 shrink-0 rounded-full ${p.dot} ${p.n ? "" : "opacity-30"}`} />
-                <span className={`font-display text-2xl leading-none font-semibold tabular-nums ${p.n ? "text-cream" : "text-mute"}`}>{p.n}</span>
-                <span className="text-[10px] font-bold tracking-[0.12em] whitespace-nowrap text-mute uppercase">{p.label}</span>
+            <li key={p.label} className="flex min-w-0 flex-1 items-center sm:min-w-28">
+              {i > 0 && <span className="hidden h-px w-3 shrink-0 bg-gradient-to-r from-gold-500/10 to-gold-500/60 sm:block md:w-8" />}
+              <button onClick={() => setView(p.view)} aria-label={`${p.label} : ${p.n}`} className="flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-0.5 py-1.5 transition hover:bg-white/6 sm:flex-row sm:gap-2.5 sm:px-2">
+                <span className="flex items-center gap-1.5">
+                  <span className={`size-2 shrink-0 rounded-full sm:size-2.5 ${p.dot} ${p.n ? "" : "opacity-30"}`} />
+                  <span className={`font-display text-xl leading-none font-semibold tabular-nums sm:text-2xl ${p.n ? "text-cream" : "text-mute"}`}>{p.n}</span>
+                </span>
+                <span className="text-center text-[8.5px] leading-tight font-bold tracking-wide text-mute uppercase sm:text-[10px] sm:tracking-[0.12em] sm:whitespace-nowrap">{p.short ?? p.label}</span>
               </button>
             </li>
           ))}
         </ol>
+      </div>
       </div>
 
       {/* dans le conteneur : reste visible en plein écran */}

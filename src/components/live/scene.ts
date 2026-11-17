@@ -56,7 +56,7 @@ export class LiveScene {
   private geo = { box: new THREE.BoxGeometry(1, 1, 1), sphere: new THREE.SphereGeometry(1, 20, 14) };
   private reduced = false;
   private low = false;
-  private inset = 0;
+  private insets = { top: 0, right: 0, bottom: 0 };
   private touched = false;
   private sun: THREE.DirectionalLight | null = null;
   private slow = 0;
@@ -632,29 +632,39 @@ export class LiveScene {
     this.resize(true);
   }
 
-  /** Largeur (px) masquée à droite par un panneau : la scène se recentre dans l'espace restant. */
-  setInset(px: number) {
-    if (px === this.inset) return;
-    this.inset = px;
-    this.resize(true);
+  /**
+   * Bandes (px) masquées par l'interface : en-tête en haut, parcours en bas, panneau à droite.
+   * La scène se cadre et se centre dans le rectangle resté libre, quelle que soit la taille de l'écran.
+   */
+  setInsets(top: number, right: number, bottom: number) {
+    const i = this.insets;
+    if (Math.abs(top - i.top) < 2 && Math.abs(right - i.right) < 2 && Math.abs(bottom - i.bottom) < 2) return;
+    const side = right !== i.right || Math.abs(bottom - i.bottom) > 40;
+    this.insets = { top, right, bottom };
+    // un panneau ouvert ou fermé recadre toujours ; sinon on respecte la vue choisie à la main
+    this.resize(side || !this.touched);
   }
 
   // ───────────────────────── boucle ─────────────────────────
   private resize(reframe: boolean) {
     const w = this.container.clientWidth || 1, h = this.container.clientHeight || 1;
     this.renderer.setSize(w, h, false);
-    const inset = Math.min(this.inset, w * 0.5);
-    // le « cadre complet » est plus large que l'écran : son centre tombe au milieu de la zone libre
-    this.camera.aspect = (w + inset) / h;
-    if (inset) this.camera.setViewOffset(w + inset, h, inset, 0, w, h);
+    const right = Math.min(this.insets.right, w * 0.5);
+    // il reste toujours au moins un cinquième de la hauteur pour la scène
+    const fit = Math.min(1, (h * 0.8) / Math.max(1, this.insets.top + this.insets.bottom));
+    const top = this.insets.top * fit, bottom = this.insets.bottom * fit;
+    // le « cadre complet » est plus grand que l'écran : son centre tombe au milieu de la zone libre
+    const W = w + right, H = h + Math.abs(bottom - top);
+    this.camera.aspect = W / H;
+    if (W !== w || H !== h) this.camera.setViewOffset(W, H, right, Math.max(bottom - top, 0), w, h);
     else this.camera.clearViewOffset();
     if (reframe) {
-      // recule assez pour que toute la scène (≈ 124 m de large + perspective) tienne dans la zone libre
-      const half = THREE.MathUtils.degToRad(this.camera.fov / 2);
-      const freeAspect = (w - inset) / h;
-      const hHalf = Math.atan(Math.tan(half) * freeAspect);
+      // recule assez pour que toute la scène tienne dans la zone libre, en largeur (≈ 124 m + perspective)
+      // comme en hauteur (bâtiments + étiquettes) — c'est la plus contraignante des deux qui décide
+      const t = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+      const tanH = (t * (w - right)) / H, tanV = (t * (h - top - bottom)) / H;
       // + 22 m : les bâtiments du premier plan sont plus proches de la caméra que le centre visé
-      const dist = THREE.MathUtils.clamp(62 / Math.tan(hHalf) + 22, 110, 520);
+      const dist = THREE.MathUtils.clamp(Math.max(62 / tanH, 47 / tanV) + 22, 110, 640);
       this.controls.maxDistance = Math.max(280, dist * 1.25);
       const dir = new THREE.Vector3(0, 0.64, 0.77).normalize();
       this.controls.target.set(0, 0, 0);

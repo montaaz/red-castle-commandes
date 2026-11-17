@@ -2,7 +2,7 @@
 import { useCallback, useState } from "react";
 import { Castle, KeyRound, ScanFace, ArrowRight, Store, ChefHat, Truck } from "lucide-react";
 import { FaceCapture } from "@/components/face-capture";
-import { Spinner, ThemeToggle } from "@/components/ui";
+import { Spinner, ThemeToggle, PasswordInput } from "@/components/ui";
 
 export function LoginForm() {
   const [mode, setMode] = useState<"password" | "face">("password");
@@ -46,7 +46,7 @@ export function LoginForm() {
   }, []);
 
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[1.1fr_1fr]">
+    <div className="grid grid-cols-1 min-h-dvh lg:grid-cols-[1.1fr_1fr]">
       {/* panneau de marque */}
       <section className="relative hidden overflow-hidden border-r border-gold-500/20 lg:flex lg:flex-col lg:justify-between lg:p-14">
         <div className="absolute inset-0 bg-[radial-gradient(900px_600px_at_20%_10%,rgb(200_16_46/0.35),transparent_60%),radial-gradient(700px_500px_at_90%_100%,rgb(184_148_74/0.18),transparent_60%)]" />
@@ -134,7 +134,7 @@ export function LoginForm() {
                 </div>
                 <div>
                   <label htmlFor="p" className="label">Mot de passe</label>
-                  <input id="p" suppressHydrationWarning type="password" className="input" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
+                  <PasswordInput id="p" suppressHydrationWarning autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
                 </div>
                 {error && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>}
                 <button className="btn-primary w-full !min-h-12" disabled={busy}>

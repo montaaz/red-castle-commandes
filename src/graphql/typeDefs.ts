@@ -375,6 +375,10 @@ export const typeDefs = /* GraphQL */ `
     links: [StockLinkInput!]
     active: Boolean
   }
+  input InventoryLineInput {
+    itemId: Int!
+    quantity: Float!
+  }
   input StockLinkInput {
     articleId: Int!
     perUnit: Float!
@@ -440,9 +444,13 @@ export const typeDefs = /* GraphQL */ `
     transformStock(recipeId: Int!, inputQty: Float!, outputQty: Float!, date: String!, note: String): Boolean!
     "Inventaire : remplace la quantité en stock par la quantité comptée."
     adjustStock(itemId: Int!, quantity: Float!, note: String): StockItem!
+    "Inventaire complet : toutes les quantités comptées sont enregistrées ensemble. Renvoie le nombre d'articles corrigés."
+    inventoryStock(lines: [InventoryLineInput!]!, note: String): Int!
 
     saveUser(input: UserInput!): User!
     changePassword(current: String!, next: String!): Boolean!
+    "Mot de passe en clair d'un compte que l'on gère (null s'il n'est pas encore connu). Consultation tracée."
+    revealPassword(userId: Int!): String
     "Enregistre un visage : le sien, ou celui d'un utilisateur de son périmètre (admin : tous ; manager : ses employés)."
     enrollFace(descriptor: [Float!]!, userId: Int, password: String!): Boolean!
     removeFace(userId: Int!): Boolean!

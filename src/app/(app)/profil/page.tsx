@@ -4,7 +4,7 @@ import { KeyRound, ScanFace, ShieldCheck, Trash2 } from "lucide-react";
 import { gql } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { FaceCapture } from "@/components/face-capture";
-import { ErrorBox, Modal, PageHeader, Spinner } from "@/components/ui";
+import { ErrorBox, Modal, PageHeader, Spinner, PasswordInput } from "@/components/ui";
 import { ROLE_LABEL } from "@/lib/format";
 
 export default function ProfilPage() {
@@ -65,7 +65,7 @@ export default function ProfilPage() {
   return (
     <>
       <PageHeader eyebrow="Mon compte" title={me.fullName} />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="card-gold p-6">
           <div className="flex items-center gap-3">
             <span className="grid size-12 place-items-center rounded-xl border border-gold-400/40 bg-crimson-600/30"><ScanFace className="size-6 text-gold-200" /></span>
@@ -97,10 +97,10 @@ export default function ProfilPage() {
             </div>
           </div>
           <form onSubmit={changePassword} className="mt-4 space-y-3">
-            <div><label className="label" htmlFor="c">Mot de passe actuel</label><input id="c" type="password" className="input" required autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div><label className="label" htmlFor="n">Nouveau</label><input id="n" type="password" className="input" required minLength={8} autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
-              <div><label className="label" htmlFor="n2">Confirmation</label><input id="n2" type="password" className="input" required minLength={8} autoComplete="new-password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></div>
+            <div><label className="label" htmlFor="c">Mot de passe actuel</label><PasswordInput id="c" required autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div><label className="label" htmlFor="n">Nouveau</label><PasswordInput id="n" required minLength={8} autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
+              <div><label className="label" htmlFor="n2">Confirmation</label><PasswordInput id="n2" required minLength={8} autoComplete="new-password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></div>
             </div>
             {pwError && <ErrorBox message={pwError} />}
             <button className="btn-ghost" disabled={saving}>{saving && <Spinner />} Changer le mot de passe</button>
@@ -112,7 +112,7 @@ export default function ProfilPage() {
         {enrolling && !faceReady && (
           <form onSubmit={(e) => { e.preventDefault(); if (facePw) setFaceReady(true); }} className="space-y-4">
             <p className="text-sm text-mute">Pour enregistrer un visage, confirmez d&apos;abord votre mot de passe.</p>
-            <div><label className="label" htmlFor="face-pw">Votre mot de passe</label><input id="face-pw" type="password" className="input" required autoFocus autoComplete="current-password" value={facePw} onChange={(e) => setFacePw(e.target.value)} /></div>
+            <div><label className="label" htmlFor="face-pw">Votre mot de passe</label><PasswordInput id="face-pw" required autoFocus autoComplete="current-password" value={facePw} onChange={(e) => setFacePw(e.target.value)} /></div>
             <button className="btn-primary w-full">Continuer</button>
           </form>
         )}

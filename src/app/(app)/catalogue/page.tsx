@@ -30,17 +30,22 @@ function Catalogue() {
   const [kind, setKind] = useState("PRODUIT");
   const [pointId, setPointId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  // arrivée depuis la recherche générale : /catalogue?q=article&kind=VETEMENT
+  useEffect(() => { const p = new URLSearchParams(window.location.search); const q = p.get("q"); if (q) setSearch(q); if (p.get("kind") === "VETEMENT") setKind("VETEMENT"); }, []);
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   // bascules en cours : affichage optimiste « articleId:departmentId » → état voulu
   const [pending, setPending] = useState<Record<string, boolean>>({});
+  // téléphone : on règle la liste d'un département à la fois (le tableau complet ne tient pas sur un petit écran)
+  const [deptId, setDeptId] = useState<number | null>(null);
 
   const points = useMemo(() => (data?.points ?? []).filter((p) => p.kind === "VENTE"), [data]);
   useEffect(() => {
     if (pointId == null && points.length) setPointId(points[0].id);
   }, [points, pointId]);
   const depts = points.find((p) => p.id === pointId)?.departments.filter((d) => d.active) ?? [];
+  const mDept = depts.find((d) => d.id === deptId) ?? depts[0];
   const articles = (data?.articles ?? []).filter((a) => a.kind === kind && (!search || `${a.name} ${a.category}`.toLowerCase().includes(search.toLowerCase())));
   const categories = [...new Set(articles.map((a) => a.category))];
   const allCategories = [...new Set((data?.articles ?? []).map((a) => a.category))].sort();
@@ -94,7 +99,7 @@ function Catalogue() {
       </PageHeader>
 
       <div className="mb-5 flex flex-wrap gap-2">
-        <div className="grid grid-cols-2 gap-1 seg rounded-full p-1" role="tablist" aria-label="Type d'articles">
+        <div className="grid w-full grid-cols-2 gap-1 seg rounded-full p-1 sm:w-auto" role="tablist" aria-label="Type d'articles">
           {(["PRODUIT", "VETEMENT"] as const).map((k) => (
             <button key={k} role="tab" aria-selected={kind === k} onClick={() => setKind(k)}
               className={`min-h-10 cursor-pointer rounded-full px-4 text-sm font-semibold transition ${kind === k ? "seg-active" : "text-mute hover:text-cream"}`}>
@@ -117,7 +122,55 @@ function Catalogue() {
       ) : articles.length === 0 ? (
         <Empty icon="📚" title="Aucun article" hint="Ajoutez un article, puis cochez les départements autorisés à le commander." />
       ) : (
-        <div className="card overflow-x-auto">
+        <>
+        {/* téléphone : un département à la fois, un interrupteur par article */}
+        <div className="xl:hidden">
+          {mDept ? (
+            <>
+              <div className="card mb-3 p-3">
+                <p className="label">Liste du département</p>
+                <Select ariaLabel="Département" value={mDept.id} onChange={setDeptId} options={depts.map((d) => ({ value: d.id, label: d.name, icon: d.icon }))} />
+                <p className="mt-2 text-xs text-mute"><b className="text-cream tabular-nums">{articles.filter((a) => a.active && ((`${a.id}:${mDept.id}` in pending) ? pending[`${a.id}:${mDept.id}`] : a.departmentIds.includes(mDept.id))).length}</b> article{articles.length > 1 ? "s" : ""} sur {articles.length} peuvent être commandés par ce département.</p>
+              </div>
+              <div className="card overflow-hidden">
+                {categories.map((c) => (
+                  <section key={c}>
+                    <h2 className="bg-white/3 px-3.5 py-2 text-[11px] font-semibold tracking-[0.18em] text-gold-400 uppercase">{c}</h2>
+                    <ul>
+                      {articles.filter((a) => a.category === c).map((a) => {
+                        const k = `${a.id}:${mDept.id}`;
+                        const on = k in pending ? pending[k] : a.departmentIds.includes(mDept.id);
+                        return (
+                          <li key={a.id} className={`flex items-center gap-2 border-t border-white/12 py-1.5 pr-2 pl-3.5 ${a.active ? "" : "opacity-50"}`}>
+                            <label className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-3">
+                              <span className="shrink-0 text-xl">{a.icon}</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-sm leading-snug font-medium break-words text-cream" dir="auto">{a.name}{!a.active && <span className="ml-2 text-[10px] text-rose-300">désactivé</span>}</span>
+                                <span className="block text-xs text-mute">par {a.unit}{a.sizes.length ? ` · tailles ${a.sizes.join(", ")}` : ""}</span>
+                              </span>
+                              <input type="checkbox" role="switch" className="peer sr-only" checked={on} disabled={k in pending || !a.active}
+                                onChange={(e) => toggle(a, mDept.id, e.target.checked)} aria-label={`${a.name} — ${mDept.name}`} />
+                              <span aria-hidden className="relative h-7 w-12 shrink-0 rounded-full border border-white/20 bg-white/10 transition peer-checked:border-transparent peer-checked:bg-[#e2452f] peer-focus-visible:outline-2 peer-focus-visible:outline-crimson-400 peer-disabled:opacity-60 after:absolute after:top-[3px] after:left-[3px] after:size-5 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5" />
+                            </label>
+                            {admin && (
+                              <button className="btn-ghost !min-h-11 shrink-0 !px-3" aria-label={`Modifier ${a.name}`}
+                                onClick={() => { setFormError(null); setForm({ id: a.id, kind: a.kind, category: a.category, name: a.name, unit: a.unit, sizes: a.sizes.join(", "), icon: a.icon, active: a.active }); }}>
+                                <Pencil className="size-4" />
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            </>
+          ) : (
+            <Empty icon="🏷️" title="Aucun département" hint="Ce point de vente n'a pas encore de département actif." />
+          )}
+        </div>
+        <div className="card hidden overflow-x-auto xl:block">
           <table className="w-full min-w-[640px] text-sm">
             <thead>
               <tr className="border-b border-white/10 text-[11px] tracking-wider text-mute uppercase">
@@ -172,6 +225,7 @@ function Catalogue() {
             </tbody>
           </table>
         </div>
+        </>
       )}
       <p className="on-photo mt-3 text-xs">Une case cochée = le département voit l&apos;article dans sa liste de commande. Les changements sont appliqués immédiatement et tracés.</p>
 
@@ -184,7 +238,7 @@ function Catalogue() {
         }>
         {form && (
           <form id="article-form" onSubmit={save} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-[1fr_5.5rem]">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_5.5rem]">
               <div>
                 <label className="label" htmlFor="an">Nom</label>
                 <input id="an" className="input" required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -194,7 +248,7 @@ function Catalogue() {
                 <input id="ai" className="input text-center text-xl" required maxLength={16} value={form.icon} onChange={(e) => setForm({ ...form, icon: e.target.value })} />
               </div>
             </div>
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="label" htmlFor="ak">Type</label>
                 <Select id="ak" value={form.kind} onChange={(v) => setForm({ ...form, kind: v })} options={[{ value: "PRODUIT", label: "Produit", icon: "🧺" }, { value: "VETEMENT", label: "Vêtement", icon: "👔" }]} />

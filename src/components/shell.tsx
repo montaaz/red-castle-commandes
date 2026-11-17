@@ -11,6 +11,7 @@ import { useQuery } from "@/lib/client";
 import { ROLE_LABEL, TZ, fmtCountdown } from "@/lib/format";
 import { ThemeToggle } from "./ui";
 import { speak } from "@/lib/sound";
+import { GlobalSearch } from "./search";
 
 type Nav = { group: string; href: string; label: string; icon: React.ComponentType<{ className?: string }>; roles: Me["role"][]; badge?: (c: Record<string, number>, r: Me["role"]) => number; live?: boolean };
 
@@ -48,7 +49,8 @@ function Greeting({ name, title }: { name: string; title?: string }) {
     <span className="min-w-0 flex-1">
       <span className="block truncate text-base leading-tight font-bold tracking-tight text-cream sm:text-lg">{title ?? (now ? `${hello}, ${name}` : name)}</span>
       <span className="block h-4 truncate text-[11px] text-mute first-letter:uppercase">
-        {now && new Intl.DateTimeFormat("fr-FR", { timeZone: TZ, weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(now)}
+        <span className="sm:hidden">{now && new Intl.DateTimeFormat("fr-FR", { timeZone: TZ, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(now)}</span>
+        <span className="hidden sm:inline">{now && new Intl.DateTimeFormat("fr-FR", { timeZone: TZ, weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(now)}</span>
       </span>
     </span>
   );
@@ -139,7 +141,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { me, live, soundOn, setSoundOn } = useApp();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const [searching, setSearching] = useState(false);
   const { data } = useQuery<{ orderCounts: { status: string; count: number }[] }>(`{ orderCounts { status count } }`);
   const counts = useMemo(() => Object.fromEntries((data?.orderCounts ?? []).map((c) => [c.status, c.count])), [data]);
   // avancement de la commande du jour (pour les points de vente et la direction)
@@ -154,7 +156,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchRef.current?.focus();
+        setSearching(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -165,11 +167,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.href = "/login";
   };
-  const search = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchRef.current?.value.trim();
-    if (q) window.location.assign(`/commandes?q=${encodeURIComponent(q)}`);
+  // pages proposées par la recherche : celles du profil, avec quelques mots proches pour les retrouver
+  const WORDS: Record<string, string> = {
+    "/tableau": "accueil dashboard statistiques chiffres heure limite", "/live": "direct 3d temps réel", "/commander": "nouvelle commande passer panier produits vêtements",
+    "/commandes": "valider accepter livraison réception historique bon", "/production": "préparer imprimer liste cuisine", "/stock": "factures inventaire transformations mouvements fournisseur",
+    "/equipe": "utilisateurs comptes employés managers face id mot de passe", "/catalogue": "articles produits vêtements listes départements", "/structure": "points de vente départements heure limite",
+    "/journal": "historique événements traçabilité qui a fait quoi", "/profil": "mot de passe face id compte",
   };
+  const pages = useMemo(() => NAV.filter((n) => n.roles.includes(me.role)).map((n) => ({ href: n.href, label: n.href === "/commandes" && me.role === "EMPLOYEE" ? "Mes commandes" : n.label, icon: n.icon, keywords: WORDS[n.href] })), [me.role]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = NAV.find((n) => pathname === n.href || pathname.startsWith(n.href + "/"));
   const pageTitle = !current || current.href === "/tableau" ? undefined : current.href === "/commandes" && me.role === "EMPLOYEE" ? "Mes commandes" : current.label;
@@ -249,21 +254,26 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      <header className="glass no-print sticky top-3 z-30 mx-3 flex h-[3.75rem] items-center gap-2.5 rounded-[1.3rem] px-3 sm:gap-3 sm:px-4">
+      <header className="glass no-print sticky top-3 z-30 mx-3 flex h-[3.75rem] items-center gap-2 rounded-[1.3rem] px-2.5 sm:gap-3 sm:px-4">
         <button onClick={() => setOpen(true)} className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full border border-white/20 bg-white/8 text-cream lg:hidden" aria-label="Ouvrir le menu">
           <Menu className="size-5" />
         </button>
         <Greeting name={me.fullName.split(" ")[0]} title={pageTitle} />
 
-        <form onSubmit={search} className="relative hidden w-56 md:block xl:w-80" role="search">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-mute" />
-          <input ref={searchRef} name="q" aria-label="Rechercher une commande" placeholder="Rechercher une commande…" autoComplete="off"
-            className="h-10 w-full rounded-full border border-white/15 pr-14 pl-10 text-[13px] text-cream placeholder:text-mute focus:border-crimson-400/80 focus:outline-none focus:ring-2 focus:ring-crimson-400/25"
-            style={{ backgroundColor: "var(--field-bg)" }} />
-          <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md border border-white/20 bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-mute">Ctrl K</kbd>
-        </form>
+        {/* la recherche s'ouvre dans une fenêtre : résultats au fil de la frappe, puis on y va */}
+        <button type="button" onClick={() => setSearching(true)} aria-haspopup="dialog" aria-keyshortcuts="Control+K"
+          className="relative hidden h-10 w-56 cursor-text items-center rounded-full border border-white/15 pr-14 pl-10 text-left text-[13px] text-mute transition hover:border-white/30 focus-visible:border-crimson-400/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crimson-400/25 md:flex xl:w-80"
+          style={{ backgroundColor: "var(--field-bg)" }}>
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
+          <span className="truncate">Rechercher…</span>
+          <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md border border-white/20 bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold">Ctrl K</kbd>
+        </button>
+        <button type="button" onClick={() => setSearching(true)} aria-label="Rechercher" aria-haspopup="dialog"
+          className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full border border-white/20 bg-white/8 text-cream transition hover:bg-white/16 md:hidden">
+          <Search className="size-[18px]" />
+        </button>
 
-        <span className={`grid size-10 shrink-0 place-items-center rounded-full border ${live ? "border-emerald-400/40 bg-emerald-400/12" : "border-amber-400/40 bg-amber-400/12"}`}
+        <span className={`grid size-10 shrink-0 place-items-center rounded-full border ${live ? "hidden border-emerald-400/40 bg-emerald-400/12 md:grid" : "border-amber-400/40 bg-amber-400/12 max-[359px]:hidden"}`}
           role="status" aria-label={live ? "Connecté en direct" : "Reconnexion en cours"} title={live ? "En direct" : "Reconnexion…"}>
           <span className={`size-2.5 rounded-full ${live ? "animate-pulse-ring bg-emerald-400" : "bg-amber-400"}`} />
         </span>
@@ -278,6 +288,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <Link href="/profil" className="fill-crimson hidden size-10 shrink-0 place-items-center rounded-full text-xs font-bold sm:grid" aria-label="Mon profil" title={me.fullName}>{initials}</Link>
       </header>
 
+      <GlobalSearch me={me} pages={pages} open={searching} onClose={() => setSearching(false)} />
       <DeadlineWatch />
       <main className="mx-auto w-full max-w-[1500px] px-3 py-5 sm:px-4 sm:py-6">{children}</main>
     </div>

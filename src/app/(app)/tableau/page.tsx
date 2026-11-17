@@ -72,7 +72,7 @@ function Tile({ icon: Icon, label, value, hint, alert, onClick, spark, color, de
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-cream/90">
           <Icon className={`size-3.5 shrink-0 ${alert ? "text-crimson-400" : ""}`} />
-          <span className="truncate">{label}</span>
+          <span className="line-clamp-2 leading-tight sm:line-clamp-1">{label}</span>
         </span>
         <Delta value={delta} />
       </div>
@@ -80,7 +80,7 @@ function Tile({ icon: Icon, label, value, hint, alert, onClick, spark, color, de
         <p className="text-[2rem] leading-none font-bold tracking-tight text-cream tabular-nums">{value}</p>
         {spark && <Spark values={spark} color={color} />}
       </div>
-      <p className="mt-1.5 min-h-4 truncate text-[11px] text-mute">{hint}</p>
+      <p className="mt-1.5 line-clamp-2 min-h-4 text-[11px] leading-snug text-mute sm:line-clamp-1">{hint}</p>
     </button>
   );
 }
@@ -306,7 +306,7 @@ function Tableau() {
         <Tile icon={PackageCheck} label={custom ? "Reçues" : "Reçues aujourd'hui"} value={k.receivedToday} hint={`${k.discrepancies30d} écart${k.discrepancies30d > 1 ? "s" : ""} de réception sur 30 j`} onClick={() => open({ title: "Reçues aujourd'hui", filter: { statuses: ["RECUE"], receivedToday: true } })} />
       </section>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[1.5fr_1fr]">
+      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[1.5fr_1fr]">
         <div className="space-y-5">
           <OrdersChart data={perDay} />
 
@@ -366,7 +366,7 @@ function Tableau() {
           </section>
 
           {/* pipeline par point */}
-          <section className="grid gap-4 md:grid-cols-2">
+          <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {byPoint.map((p) => (
               <div key={p.pointId} className="card-gold p-5">
                 <div className="flex items-baseline justify-between">
@@ -397,7 +397,7 @@ function Tableau() {
 
 
 
-          <div className="grid gap-6 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
             <section className="card p-5">
               <p className="eyebrow">Délais moyens · 30 jours</p>
               <h2 className="text-2xl font-semibold">Où le temps se perd</h2>
@@ -458,7 +458,7 @@ function Tableau() {
                 })}
               </ul>
             )}
-            <Link href="/journal" className="mt-3 text-xs font-semibold text-gold-300 hover:text-gold-200">Toute la traçabilité →</Link>
+            <Link href="/journal" className="mt-1 flex min-h-10 items-center text-xs font-semibold text-gold-300 hover:text-gold-200">Toute la traçabilité →</Link>
           </section>
 
           <Insights onOpen={setView} />

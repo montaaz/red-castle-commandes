@@ -76,7 +76,7 @@ function Journal() {
                         </span>
                       </span>
                       {e.orderId && (
-                        <Link href={`/commandes?o=${e.orderId}`} className="shrink-0 font-mono text-[13px] font-semibold text-cream hover:text-crimson-400">
+                        <Link href={`/commandes?o=${e.orderId}`} className="-my-2 flex min-h-10 shrink-0 items-center font-mono text-[13px] font-semibold text-cream hover:text-crimson-400">
                           {e.orderCode} →
                         </Link>
                       )}

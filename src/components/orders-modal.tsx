@@ -54,12 +54,12 @@ export function OrdersModal({ view, onClose }: { view: OrdersView | null; onClos
                 <button onClick={() => setOpenId(o.id)} className="group w-full cursor-pointer rounded-2xl border border-white/8 bg-ink-900/60 p-4 text-left transition hover:border-gold-500/50" aria-label={`Ouvrir ${o.code}`}>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                     <span className="text-xl">{o.departmentIcon}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-display text-xl leading-tight font-semibold text-cream">
+                    <span className="min-w-0 flex-1 basis-44">
+                      <span className="block font-display text-lg leading-tight font-semibold break-words text-cream sm:text-xl">
                         {o.departmentName} <span className="font-sans text-sm font-normal text-mute">· {shortPoint(o.pointName)}</span>
                       </span>
-                      <span className="block truncate text-xs text-mute">
-                        <span className="font-mono text-gold-400/90">{o.code}</span> · {fmtDateTime(o.createdAt)} · par <b className="font-semibold text-cream">{o.createdByName}</b>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-mute">
+                        <span className="font-mono whitespace-nowrap text-gold-400/90">{o.code}</span> · {fmtDateTime(o.createdAt)} · par <b className="font-semibold text-cream">{o.createdByName}</b>
                         {o.validatedByName && <> · {o.status === "REFUSEE" ? "refusée" : "validée"} par <b className="font-semibold text-cream">{o.validatedByName}</b></>}
                       </span>
                     </span>
@@ -71,7 +71,7 @@ export function OrdersModal({ view, onClose }: { view: OrdersView | null; onClos
                     <StatusBadge status={o.status} />
                     <ChevronRight className="size-4 text-mute transition group-hover:translate-x-0.5 group-hover:text-gold-300" />
                   </div>
-                  <ul className="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+                  <ul className="mt-3 grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
                     {o.items.map((i) => {
                       const q = i.qtyReceived ?? i.qtyValidated ?? i.qtyRequested;
                       return (

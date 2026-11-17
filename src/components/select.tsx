@@ -59,7 +59,7 @@ function Popover({ anchor, open, onClose, children, minWidth = 0 }: { anchor: Re
       {children}
       <style>{`@keyframes pop { from { opacity: 0; transform: scale(0.97) translateY(-4px); } to { opacity: 1; transform: none; } }`}</style>
     </div>,
-    document.body,
+    document.fullscreenElement ?? document.body,
   );
 }
 

@@ -11,6 +11,8 @@
     "db:setup": "node scripts/setup-db.mjs",
     "db:reset": "node scripts/setup-db.mjs --reset",
     "db:demo": "node scripts/seed-demo.mjs",
+    "db:demo-stock": "node scripts/seed-stock-demo.mjs",
+    "db:passwords": "node scripts/backfill-passwords.mjs",
     "models": "node scripts/copy-models.mjs",
     "postinstall": "node scripts/copy-models.mjs"
   },

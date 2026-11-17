@@ -2,6 +2,7 @@ import { GraphQLError, GraphQLScalarType } from "graphql";
 import bcrypt from "bcryptjs";
 import { q, q1, tx, TZ, type Tx } from "@/lib/db";
 import { USER_SELECT, isLocked, recordFail, type Role, type SessionUser } from "@/lib/auth";
+import { openPassword, sealPassword } from "@/lib/vault";
 import { bus, logEvent, EVENT_SELECT, type LiveEvent } from "@/lib/realtime";
 
 export type Ctx = { user: SessionUser | null; cache: Map<string, unknown> };
@@ -1059,6 +1060,34 @@ export const resolvers = {
       });
     },
 
+    inventoryStock: async (_: unknown, a: { lines: { itemId: number; quantity: number }[]; note?: string | null }, ctx: Ctx) => {
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      const note = cleanText(a.note, 200, "La note", false);
+      if (!a.lines.length) throw fail("Aucune quantité saisie.");
+      if (a.lines.length > 500) throw fail("Trop de lignes.");
+      const counted = new Map(a.lines.map((l) => [l.itemId, cleanNum(l.quantity, 1e7, "Quantité comptée", true)]));
+      return tx(async (t) => {
+        // lignes verrouillées dans l'ordre des identifiants ; tout est enregistré, ou rien
+        const items = await t.q<Row>(`SELECT id, name, unit, quantity, avg_cost FROM stock_items WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [[...counted.keys()]]);
+        if (items.length !== counted.size) throw fail("Article de stock introuvable.", "NOT_FOUND");
+        const gaps: string[] = [];
+        let value = 0;
+        for (const it of items) {
+          const diff = Math.round((counted.get(it.id)! - it.quantity) * 1000) / 1000;
+          if (diff === 0) continue;
+          await moveStock(t, { itemId: it.id, qty: diff, kind: "INVENTAIRE", note: note ?? "Inventaire", actorId: u.id, allowNegative: true });
+          gaps.push(`${it.name} ${fmtQty(it.quantity)} → ${fmtQty(counted.get(it.id)!)} ${it.unit}`);
+          value += diff * it.avg_cost;
+        }
+        await logEvent(t, {
+          actorId: u.id,
+          action: "STOCK",
+          message: `Inventaire par ${u.fullName} : ${items.length} article${items.length > 1 ? "s" : ""} compté${items.length > 1 ? "s" : ""}, ${gaps.length ? `${gaps.length} écart${gaps.length > 1 ? "s" : ""} (${value >= 0 ? "+" : "−"}${fmtQty(Math.abs(Math.round(value * 1000) / 1000))} DT) — ${gaps.join(" ; ").slice(0, 700)}` : "aucun écart"}${note ? ` — ${note}` : ""}`,
+        });
+        return gaps.length;
+      });
+    },
+
     // ── équipe ──
     saveUser: async (_: unknown, { input }: { input: Row }, ctx: Ctx) => {
       const u = need(ctx, "ADMIN", "MANAGER");
@@ -1110,18 +1139,18 @@ export const resolvers = {
               }
               await t.q(
                 `UPDATE users SET full_name = $2, username = $3, role = $4, point_id = $5, department_id = $6,
-                        active = coalesce($7, active), password_hash = coalesce($8, password_hash),
+                        active = coalesce($7, active), password_hash = coalesce($8, password_hash), password_enc = coalesce($10, password_enc),
                         must_change_password = CASE WHEN $8::text IS NOT NULL AND $9 THEN TRUE ELSE must_change_password END,
                         face_descriptor = CASE WHEN $8::text IS NOT NULL THEN NULL ELSE face_descriptor END,
                         session_version = session_version + CASE WHEN $8::text IS NOT NULL OR $7 IS FALSE OR role <> $4
                           OR point_id IS DISTINCT FROM $5 OR department_id IS DISTINCT FROM $6 THEN 1 ELSE 0 END WHERE id = $1`,
-                [id, fullName, username, role, pointId, departmentId, input.active ?? null, hash, id !== u.id],
+                [id, fullName, username, role, pointId, departmentId, input.active ?? null, hash, id !== u.id, hash ? sealPassword(String(input.password)) : null],
               );
             } else {
               id = (await t.q1<Row>(
-                `INSERT INTO users (full_name, username, password_hash, role, point_id, department_id, manager_id, active, must_change_password)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8, TRUE) RETURNING id`,
-                [fullName, username, hash, role, pointId, departmentId, u.role === "MANAGER" ? u.id : null, input.active ?? true],
+                `INSERT INTO users (full_name, username, password_hash, role, point_id, department_id, manager_id, active, must_change_password, password_enc)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8, TRUE, $9) RETURNING id`,
+                [fullName, username, hash, role, pointId, departmentId, u.role === "MANAGER" ? u.id : null, input.active ?? true, sealPassword(String(input.password))],
               ))!.id;
             }
             await logEvent(t, {
@@ -1136,6 +1165,21 @@ export const resolvers = {
       );
     },
 
+    /** Mot de passe d'un compte, en clair : la direction pour tous, un manager pour ses employés. Chaque consultation est tracée. */
+    revealPassword: async (_: unknown, a: { userId: number }, ctx: Ctx) => {
+      const u = need(ctx, "ADMIN", "MANAGER");
+      if (isLocked(`reveal:${u.id}`, 40)) throw fail("Trop de consultations. Réessayez dans une minute.", "RATE_LIMITED");
+      recordFail(`reveal:${u.id}`);
+      const target = await q1<Row>(`SELECT id, full_name, username, role, point_id, password_enc FROM users WHERE id = $1`, [a.userId]);
+      if (!target) throw fail("Utilisateur introuvable.", "NOT_FOUND");
+      if (u.role === "MANAGER" && (target.role !== "EMPLOYEE" || target.point_id !== u.pointId)) throw fail("Accès refusé.", "FORBIDDEN");
+      const password = openPassword(target.password_enc);
+      if (password != null && target.id !== u.id) {
+        await tx((t) => logEvent(t, { pointId: target.point_id, actorId: u.id, action: "TEAM", message: `${u.fullName} a consulté le mot de passe de ${target.full_name} (${target.username})` }));
+      }
+      return password;
+    },
+
     changePassword: async (_: unknown, a: { current: string; next: string }, ctx: Ctx) => {
       const u = session(ctx); // autorisé même avec un mot de passe provisoire
       if (typeof a.next !== "string" || a.next.length < 8 || a.next.length > 100) throw fail("Nouveau mot de passe : 8 caractères minimum.");
@@ -1145,7 +1189,7 @@ export const resolvers = {
       // Toutes les sessions ouvertes doivent se reconnecter, et l'empreinte faciale est effacée :
       // quelqu'un qui aurait eu accès au compte ne garde ni session ni visage enregistré.
       await tx(async (t) => {
-        await t.q(`UPDATE users SET password_hash = $2, session_version = session_version + 1, must_change_password = FALSE, face_descriptor = NULL WHERE id = $1`, [u.id, await bcrypt.hash(a.next, 10)]);
+        await t.q(`UPDATE users SET password_hash = $2, password_enc = $3, session_version = session_version + 1, must_change_password = FALSE, face_descriptor = NULL WHERE id = $1`, [u.id, await bcrypt.hash(a.next, 10), sealPassword(a.next)]);
         await logEvent(t, { pointId: u.pointId, actorId: u.id, action: "TEAM", message: `${u.fullName} a changé son mot de passe` });
       });
       return true;

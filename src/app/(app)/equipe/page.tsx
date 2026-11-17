@@ -1,11 +1,11 @@
 "use client";
-import { useCallback, useMemo, useState } from "react";
-import { Pencil, Plus, ScanFace, Search, ShieldCheck, Trash2, UserX } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Copy, Eye, EyeOff, Pencil, Plus, ScanFace, Search, ShieldCheck, Trash2, UserX } from "lucide-react";
 import { FaceCapture } from "@/components/face-capture";
 import { gql, useQuery } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { shortPoint } from "@/components/orders";
-import { Empty, ErrorBox, Guard, Loading, Modal, PageHeader, Spinner } from "@/components/ui";
+import { Empty, ErrorBox, Guard, Loading, Modal, PageHeader, Spinner, PasswordInput } from "@/components/ui";
 import { ROLE_LABEL, timeAgo } from "@/lib/format";
 import { Select } from "@/components/select";
 
@@ -29,9 +29,46 @@ function Equipe() {
   const admin = me.role === "ADMIN";
   const { data, error, loading, refetch } = useQuery<{ users: U[]; points: P[] }>(Q);
   const [search, setSearch] = useState("");
+  // arrivée depuis la recherche générale : /equipe?q=identifiant
+  useEffect(() => { const q = new URLSearchParams(window.location.search).get("q"); if (q) setSearch(q); }, []);
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // mot de passe actuel du compte ouvert : demandé au serveur seulement quand on clique sur « Voir » ou « Copier »
+  const [secret, setSecret] = useState<{ value: string | null; loaded: boolean; shown: boolean; busy: boolean }>({ value: null, loaded: false, shown: false, busy: false });
+  useEffect(() => setSecret({ value: null, loaded: false, shown: false, busy: false }), [form?.id]);
+  const loadSecret = async (id: number) => {
+    if (secret.loaded) return secret.value;
+    setSecret((s) => ({ ...s, busy: true }));
+    try {
+      const d = await gql<{ revealPassword: string | null }>(`mutation($id: Int!) { revealPassword(userId: $id) }`, { id });
+      setSecret((s) => ({ ...s, value: d.revealPassword, loaded: true, busy: false }));
+      return d.revealPassword;
+    } catch (e) {
+      setSecret((s) => ({ ...s, busy: false }));
+      toast({ tone: "error", title: "Mot de passe indisponible", body: (e as Error).message });
+      return undefined;
+    }
+  };
+  const copySecret = async (id: number) => {
+    const v = await loadSecret(id);
+    if (v === undefined) return;
+    if (v === null) return void toast({ tone: "error", title: "Mot de passe inconnu", body: "Il sera connu après la prochaine connexion de la personne, ou définissez-en un nouveau." });
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(v);
+      else {
+        // page en HTTP (réseau local) : l'ancien procédé de copie fonctionne encore
+        const ta = Object.assign(document.createElement("textarea"), { value: v });
+        ta.style.cssText = "position:fixed;opacity:0";
+        document.body.append(ta); ta.select(); const ok = document.execCommand("copy"); ta.remove();
+        if (!ok) throw new Error("copie refusée");
+      }
+      toast({ tone: "success", title: "Mot de passe copié" });
+    } catch {
+      setSecret((s) => ({ ...s, shown: true }));
+      toast({ tone: "error", title: "Copie impossible", body: "Le mot de passe est affiché : copiez-le à la main." });
+    }
+  };
   const [faceFor, setFaceFor] = useState<U | null>(null); // fiche Face ID ouverte
   const [capturing, setCapturing] = useState(false);
   const [facePw, setFacePw] = useState(""); // mot de passe de la personne connectée, exigé pour enregistrer un visage
@@ -112,9 +149,9 @@ function Equipe() {
       ) : users.length === 0 ? (
         <Empty icon="👥" title="Personne à afficher" hint="Créez un premier compte pour votre équipe." />
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {users.map((u) => (
-            <li key={u.id} className={`card flex items-start gap-3 p-4 ${u.active ? "" : "opacity-55"}`}>
+            <li key={u.id} className={`card flex min-w-0 items-start gap-3 p-3.5 sm:p-4 ${u.active ? "" : "opacity-55"}`}>
               <span className="grid size-11 shrink-0 place-items-center rounded-full border border-gold-500/30 bg-ink-800 font-display text-xl font-semibold text-gold-300">
                 {u.fullName.charAt(0).toUpperCase()}
               </span>
@@ -133,7 +170,7 @@ function Equipe() {
                 <p className="mt-2 text-xs text-mute">{u.lastLoginAt ? `Dernière connexion ${timeAgo(u.lastLoginAt)}` : "Jamais connecté"}</p>
               </div>
               {canEdit(u) && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex shrink-0 flex-col gap-1.5">
                   <button className="btn-ghost !min-h-10 !px-2.5" onClick={() => { setFormError(null); setForm(edit(u)); }} aria-label={`Modifier ${u.fullName}`} title="Modifier le compte">
                     <Pencil className="size-4" />
                   </button>
@@ -167,18 +204,33 @@ function Equipe() {
               <label className="label" htmlFor="fn">Nom complet</label>
               <input id="fn" className="input" required maxLength={80} value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="label" htmlFor="un">Identifiant</label>
                 <input id="un" className="input" required autoCapitalize="none" pattern="[a-zA-Z0-9._\-]{3,40}" title="3 à 40 caractères : lettres, chiffres, point, tiret" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })} />
               </div>
               <div>
                 <label className="label" htmlFor="pw">{form.id ? "Nouveau mot de passe" : "Mot de passe initial"}</label>
-                <input id="pw" type="password" className="input" autoComplete="new-password" minLength={8} required={!form.id} placeholder={form.id ? "Laisser vide pour ne pas changer" : "8 caractères minimum"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                <PasswordInput id="pw" autoComplete="new-password" minLength={8} required={!form.id} placeholder={form.id ? "Laisser vide pour ne pas changer" : "8 caractères minimum"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
               </div>
             </div>
+            {form.id != null && (
+              <div>
+                <p className="label">Mot de passe actuel</p>
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/15 bg-black/20 p-2 pl-3.5">
+                  <p className={`min-w-0 flex-1 basis-32 break-all ${secret.shown && secret.value != null ? "font-mono text-[15px] font-semibold text-cream select-all" : "text-sm text-mute"}`} aria-live="polite">
+                    {!secret.shown ? "••••••••••" : secret.value != null ? secret.value : "Pas encore connu — il le sera après la prochaine connexion de la personne, ou définissez-en un nouveau."}
+                  </p>
+                  <button type="button" className="btn-ghost !min-h-10 !px-3" disabled={secret.busy} aria-pressed={secret.shown}
+                    onClick={async () => { if (secret.shown) return setSecret((s) => ({ ...s, shown: false })); if ((await loadSecret(form.id!)) !== undefined) setSecret((s) => ({ ...s, shown: true })); }}>
+                    {secret.busy ? <Spinner className="!size-4" /> : secret.shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />} {secret.shown ? "Masquer" : "Voir"}
+                  </button>
+                  <button type="button" className="btn-ghost !min-h-10 !px-3" disabled={secret.busy} onClick={() => copySecret(form.id!)}><Copy className="size-4" /> Copier</button>
+                </div>
+              </div>
+            )}
             {admin && (
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="label" htmlFor="role">Rôle</label>
                   <Select id="role" value={form.role} disabled={form.id === me.id} onChange={(v) => setForm({ ...form, role: v, departmentId: null })}
@@ -243,7 +295,7 @@ function Equipe() {
               </p>
               <div>
                 <label className="label" htmlFor="eq-face-pw">Votre mot de passe (pour confirmer)</label>
-                <input id="eq-face-pw" type="password" className="input" autoComplete="current-password" value={facePw} onChange={(e) => setFacePw(e.target.value)} />
+                <PasswordInput id="eq-face-pw" autoComplete="current-password" value={facePw} onChange={(e) => setFacePw(e.target.value)} />
               </div>
               <button className="btn-primary w-full" disabled={!facePw} onClick={() => setCapturing(true)}>
                 <ScanFace className="size-4" /> {faceUser.hasFace ? "Mettre à jour le visage" : "Enregistrer le visage"}

@@ -67,6 +67,15 @@ const cleanup = async () => {
   await sql(`DELETE FROM articles WHERE name LIKE 'ZZ-TEST-%'`);
 };
 await cleanup();
+// Le stock réel (hors articles ZZ-TEST) est photographié : les commandes de test livrées en font sortir
+// des quantités, qui sont remises en place à la fin, mouvements compris.
+const stockBefore = await sql(`SELECT id, quantity, avg_cost FROM stock_items`).catch(() => []);
+const lastMove = (await sql(`SELECT COALESCE(max(id), 0) AS id FROM stock_movements`).catch(() => [{ id: 0 }]))[0].id;
+const restoreStock = async () => {
+  if (!stockBefore.length) return;
+  await sql(`DELETE FROM stock_movements WHERE id > $1 AND stock_item_id = ANY($2)`, [lastMove, stockBefore.map((r) => r.id)]);
+  for (const r of stockBefore) await sql(`UPDATE stock_items SET quantity = $2, avg_cost = $3 WHERE id = $1`, [r.id, r.quantity, r.avg_cost]);
+};
 
 const [pA, pB] = await sql(`SELECT id, name FROM points WHERE kind = 'VENTE' AND active ORDER BY id LIMIT 2`);
 const central = (await sql(`SELECT id FROM points WHERE kind = 'CENTRALE' LIMIT 1`))[0];
@@ -292,6 +301,20 @@ try {
   ok((await gql(after.cookie, "{ orders { id } }")).error == null, "accès normal après le changement");
 
   // flux temps réel coupé quand le compte est désactivé
+  // mots de passe consultables : la direction pour tous, un manager pour ses employés, personne d'autre
+  const reveal = (c, id) => gql(c, `mutation { revealPassword(userId: ${id}) }`);
+  ok((await reveal(C.admin, ids.emp)).data?.revealPassword === PW, "direction : voit le mot de passe d'un employé (copie créée à la connexion)");
+  ok((await reveal(C.mgrA, ids.emp)).data?.revealPassword === PW, "manager : voit le mot de passe de son employé");
+  ok(denied(await reveal(C.mgrA, ids.empB)) && denied(await reveal(C.mgrA, ids.mgrB)) && denied(await reveal(C.mgrA, ids.admin)), "manager : pas les mots de passe d'un autre point, d'un manager ou de la direction");
+  ok(denied(await reveal(C.emp, ids.emp)) && denied(await reveal(C.kitchen, ids.emp)) && denied(await reveal(null, ids.emp)), "employé, cuisine, anonyme : consultation refusée");
+  const neverSeen = await mk("test.jamais", "EMPLOYEE", pA.id, deptA.id);
+  ok((await reveal(C.admin, neverSeen)).data?.revealPassword === null && (await reveal(C.admin, neverSeen)).error == null, "compte jamais connecté : mot de passe inconnu, sans erreur");
+  await gql(C.admin, `mutation { saveUser(input: { id: ${neverSeen}, fullName: "Test EMPLOYEE", username: "test.jamais", password: "nouveau-secret-42", role: "EMPLOYEE", pointId: ${pA.id}, departmentId: ${deptA.id} }) { id } }`);
+  ok((await reveal(C.mgrA, neverSeen)).data?.revealPassword === "nouveau-secret-42", "mot de passe redéfini : la nouvelle valeur est consultable");
+  const stored = (await sql(`SELECT password_enc FROM users WHERE id = $1`, [neverSeen]))[0].password_enc;
+  ok(stored.startsWith("v1.") && !stored.includes("nouveau-secret-42"), "la copie est chiffrée en base, jamais en clair");
+  ok((await gql(C.admin, `{ users { id fullName } }`)).error == null && (await gql(C.admin, `{ users { passwordEnc } }`)).error != null, "la copie n'est exposée par aucune requête de liste");
+
   const sid = await mk("test.stream", "EMPLOYEE", pA.id, deptA.id);
   const sc = (await login("test.stream")).cookie;
   const ctl = new AbortController();
@@ -347,8 +370,11 @@ try {
   ok((await gql(C.kitchen, `mutation($i: StockItemInput!) { saveStockItem(input: $i) { id } }`, { i: { id: sRaw, name: "ZZ-TEST-escalope", unit: "kg", links: [{ articleId: a1.id, perUnit: 0 }] } })).error != null, "rendement nul refusé");
   ok((await gql(C.kitchen, `mutation { deleteInvoice(id: ${sF1.data.saveInvoice.id}) }`)).code === "CONFLICT", "annulation de facture refusée si la marchandise est déjà consommée");
   ok((await gql(C.kitchen, `mutation { adjustStock(itemId: ${sRaw}, quantity: 5.5, note: "test") { quantity } }`)).data?.adjustStock.quantity === 5.5, "inventaire : quantité corrigée");
+  const invAll = await gql(C.kitchen, `mutation($l: [InventoryLineInput!]!) { inventoryStock(lines: $l, note: "test") }`, { l: [{ itemId: sRaw, quantity: 5.5 }, { itemId: sFin, quantity: 88 }] });
+  ok(invAll.data?.inventoryStock === 1 && (await sQty(sFin)).quantity === 88 && (await sQty(sRaw)).quantity === 5.5, "inventaire complet : seuls les écarts sont corrigés (1 sur 2)", invAll.error);
+  ok((await gql(C.kitchen, `mutation($l: [InventoryLineInput!]!) { inventoryStock(lines: $l) }`, { l: [{ itemId: sRaw, quantity: 1 }, { itemId: 99999999, quantity: 1 }] })).error != null && (await sQty(sRaw)).quantity === 5.5, "inventaire complet : tout ou rien si une ligne est invalide");
   const sMv = (await gql(C.kitchen, `{ stockMovements(itemId: ${sFin}) { kind qty balanceAfter } }`)).data.stockMovements;
-  ok(sMv[0].kind === "LIVRAISON" && sMv[0].qty === -30 && sMv[0].balanceAfter === 90, "journal du stock : chaque mouvement avec son solde");
+  ok(sMv[0].kind === "INVENTAIRE" && sMv[0].qty === -2 && sMv[0].balanceAfter === 88, "journal du stock : chaque mouvement avec son solde");
   await gql(C.admin, `mutation { deleteOrder(id: ${sOrd.id}) }`);
   const direct = await gql(C.kitchen, `mutation($i: InvoiceInput!) { saveInvoice(input: $i) { lines { name unit qty } } }`, { i: { number: "T-9", supplier: "ZZ-TEST-fournisseur", date: "2026-11-12", lines: [{ newName: "ZZ-TEST-farine", newUnit: "kg", qty: 50, unitPrice: 1.2 }, { newName: "zz-test-FARINE", newUnit: "kg", qty: 10, unitPrice: 1.2 }] } });
   const farine = (await gql(C.kitchen, "{ stockItems { name quantity } }")).data.stockItems.filter((x) => x.name.toLowerCase() === "zz-test-farine");
@@ -404,6 +430,7 @@ try {
   console.error(e);
 } finally {
   await cleanup();
+  await restoreStock().catch((e) => console.error("Stock non restauré :", e.message));
   await db.end();
 }
 

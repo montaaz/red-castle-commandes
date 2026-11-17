@@ -208,3 +208,6 @@ CREATE INDEX IF NOT EXISTS stock_item_articles_article_idx ON stock_item_article
 INSERT INTO stock_item_articles (stock_item_id, article_id, per_unit)
   SELECT id, article_id, 1 FROM stock_items WHERE article_id IS NOT NULL ON CONFLICT DO NOTHING;
 UPDATE stock_items SET article_id = NULL WHERE article_id IS NOT NULL;
+
+-- Copie chiffrée du mot de passe (voir src/lib/vault.ts) : la direction et les managers peuvent le retrouver.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_enc TEXT;

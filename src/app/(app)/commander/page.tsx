@@ -18,7 +18,7 @@ const KINDS: { kind: Kind; title: string; text: string; icon: typeof Shirt; emoj
 
 function KindChoice({ onPick }: { onPick: (k: Kind) => void }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       {KINDS.map((k) => (
         <button
           key={k.kind}
@@ -308,7 +308,7 @@ function Commander() {
       {!deptId ? (
         <Empty icon="🏷️" title="Choisissez un département" hint="Sélectionnez le département pour lequel vous passez la commande." />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_380px]">
           <section className="min-w-0">
             <div className="mb-4 flex flex-wrap gap-2">
               <div className="relative min-w-48 flex-1">
@@ -338,32 +338,35 @@ function Commander() {
             ) : visible.length === 0 ? (
               <Empty icon="🔎" title="Aucun article trouvé" hint="Essayez un autre mot ou une autre catégorie." />
             ) : (
-              <ul className={kind === "PRODUIT" ? "grid gap-2 xl:grid-cols-2" : "grid gap-3 sm:grid-cols-2 2xl:grid-cols-3"}>
+              <ul className={kind === "PRODUIT" ? "grid grid-cols-1 gap-2 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3"}>
                 {visible.map((a) => {
                   const size = a.sizes.length ? (activeSize[a.id] ?? a.sizes[0]) : "";
                   const key = `${a.id}:${size}`;
                   const total = a.sizes.length ? a.sizes.reduce((s, z) => s + (cart[`${a.id}:${z}`] ?? 0), 0) : (cart[key] ?? 0);
                   if (!a.sizes.length) {
                     return (
-                      <li key={a.id} id={`art-${a.id}`} className={`card flex scroll-mt-28 items-center gap-3 !rounded-xl px-3 py-2 transition ${flash === a.id ? "animate-alarm !border-crimson-400" : total > 0 ? "!border-gold-400/60 bg-gold-400/[0.06]" : strict && !answered(a) ? "!border-amber-400/70 !border-dashed" : strict ? "opacity-70" : ""}`}>
+                      <li key={a.id} id={`art-${a.id}`} className={`card flex scroll-mt-28 flex-wrap items-center gap-x-3 gap-y-1.5 !rounded-xl px-3 py-2 transition sm:flex-nowrap ${flash === a.id ? "animate-alarm !border-crimson-400" : total > 0 ? "!border-gold-400/60 bg-gold-400/[0.06]" : strict && !answered(a) ? "!border-amber-400/70 !border-dashed" : strict ? "opacity-70" : ""}`}>
                         <span className="text-xl" aria-hidden>{a.icon}</span>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold text-cream" dir="auto" title={a.name}>{a.name}</p>
+                        <div className="min-w-0 flex-1 basis-40">
+                          <p className="leading-snug font-semibold break-words text-cream sm:truncate" dir="auto" title={a.name}>{a.name}</p>
                           <p className="flex flex-wrap items-center gap-x-2 text-xs text-mute">
                             <span>{a.unit}{a.maxQty != null && ` · max ${fmtQty(a.maxQty)}`}</span>
                             {strict && !answered(a) && <span className="font-semibold text-amber-300">à remplir</span>}
                             {strict && zeros[key] && !(cart[key] > 0) && <span className="font-semibold text-cream">0 · pas besoin</span>}
                             {a.usualQty != null && (
-                              <button onClick={() => setQty(key, Math.min(a.usualQty!, a.maxQty ?? 9999))} className="flex min-h-6 cursor-pointer items-center gap-1 font-medium text-gold-300 hover:text-gold-200" title="Appliquer la quantité habituelle de ce département">
+                              <button onClick={() => setQty(key, Math.min(a.usualQty!, a.maxQty ?? 9999))} className="-my-1 flex min-h-8 cursor-pointer items-center gap-1 font-medium text-gold-300 hover:text-gold-200" title="Appliquer la quantité habituelle de ce département">
                                 <Sparkles className="size-3" /> habituel {fmtQty(a.usualQty)}
                               </button>
                             )}
                           </p>
                         </div>
-                        {strict && !answered(a) && (
-                          <button type="button" onClick={() => setQty(key, 0)} className="btn-ghost !min-h-10 shrink-0 !px-3 text-xs" title="Pas besoin de cet article aujourd'hui" aria-label={`${a.name} : pas besoin, mettre 0`}>0</button>
-                        )}
-                        <Stepper compact unit={a.unit} max={a.maxQty} value={cart[key] ?? 0} blank={strict && !answered(a)} onChange={(v) => setQty(key, v)} />
+                        {/* téléphone : le nom garde toute la ligne, les boutons passent dessous */}
+                        <div className="ml-auto flex shrink-0 items-center gap-2">
+                          {strict && !answered(a) && (
+                            <button type="button" onClick={() => setQty(key, 0)} className="btn-ghost !min-h-10 shrink-0 !px-3 text-xs" title="Pas besoin de cet article aujourd'hui" aria-label={`${a.name} : pas besoin, mettre 0`}>0</button>
+                          )}
+                          <Stepper compact unit={a.unit} max={a.maxQty} value={cart[key] ?? 0} blank={strict && !answered(a)} onChange={(v) => setQty(key, v)} />
+                        </div>
                       </li>
                     );
                   }

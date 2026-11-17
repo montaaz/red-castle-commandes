@@ -95,8 +95,8 @@ export function OrderCard({ order, onOpen, action, crashing = false, onDelete }:
 
         <div className="mt-auto w-full space-y-2.5 pt-1">
           <Track status={order.status} />
-          <div className="flex items-center justify-between gap-2 text-xs text-mute">
-            <span className="flex items-center gap-1.5 font-mono text-[11px] tracking-wide text-gold-400/90">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-mute">
+            <span className="flex items-center gap-1.5 font-mono text-[11px] tracking-wide whitespace-nowrap text-gold-400/90">
               {order.kind === "VETEMENT" ? <Shirt className="size-3.5" /> : <ShoppingBasket className="size-3.5" />}
               {order.code}
             </span>
@@ -389,7 +389,7 @@ export function OrderDrawer({ id, onClose, onRemoving, onRemoveFailed }: { id: n
           )}
 
           {/* qui a passé la commande, qui l'a validée */}
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Person role="Commande passée par" name={order.createdByName} detail={`${order.departmentName} · ${fmtDateTime(order.createdAt)}`} />
             {order.status === "EN_ATTENTE" ? (
               <Person role="Validation du manager" name={null} waiting="En attente de validation" />
