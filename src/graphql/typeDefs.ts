@@ -16,6 +16,20 @@ export const typeDefs = /* GraphQL */ `
     mustChangePassword: Boolean
     active: Boolean
     lastLoginAt: DateTime
+    "Numéro WhatsApp (chiffres, indicatif compris)."
+    phone: String
+    "Heure limite personnelle HH:MM ; vide = celle du point de vente."
+    orderDeadline: String
+    "Rappels WhatsApp du jour, ex. « MESSAGE:SENT,VOICE:PENDING »."
+    remindersToday: String
+  }
+
+  type WhatsAppStatus {
+    "Le service de rappels a donné signe de vie dans les deux dernières minutes."
+    online: Boolean!
+    "État du compte WhatsApp : ready, qr_ready, disconnected…"
+    session: String
+    checkedAt: DateTime
   }
 
   type Department {
@@ -275,6 +289,9 @@ export const typeDefs = /* GraphQL */ `
     pointId: Int
     departmentId: Int
     active: Boolean
+    phone: String
+    "Direction seulement."
+    orderDeadline: String
   }
 
   input ArticleInput {
@@ -444,6 +461,7 @@ export const typeDefs = /* GraphQL */ `
     "La direction voit toutes les réclamations ; chacun ne voit que les siennes."
     complaints(limit: Int): [Complaint!]!
     complaintCounts: ComplaintCounts!
+    whatsappStatus: WhatsAppStatus!
     points: [Point!]!
     users: [User!]!
     articles: [Article!]!
@@ -472,6 +490,8 @@ export const typeDefs = /* GraphQL */ `
     cancelComplaint(id: Int!): Boolean!
     "Marque comme lues les réponses reçues."
     seeComplaints: Int!
+    "Direction : met un message d'essai WhatsApp en file pour cette personne."
+    testWhatsApp(userId: Int!, voice: Boolean): Boolean!
     createOrder(input: CreateOrderInput!): Order!
     validateOrder(id: Int!, items: [ItemQtyInput!]!): Order!
     rejectOrder(id: Int!, reason: String!): Order!

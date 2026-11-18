@@ -32,6 +32,24 @@
   --animate-pulse-ring: pulse-ring 1.8s ease-out infinite;
   --animate-alarm: alarm 1.2s ease-in-out infinite;
   --animate-crash: crash 0.75s cubic-bezier(0.5, 0, 0.9, 0.4) forwards;
+  --animate-neon-ok: neon-ok 2.6s ease-in-out infinite;
+  --animate-neon-wait: neon-wait 2.2s ease-in-out infinite;
+  --animate-neon-late: neon-wait 1.1s ease-in-out infinite;
+  --animate-pop-check: pop-check 0.5s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+
+  /* équipe : halo néon vert (commande passée) ou rouge (pas encore), qui respire */
+  @keyframes neon-ok {
+    0%, 100% { box-shadow: 0 0 0 1px rgb(52 211 153 / 0.55), 0 0 14px rgb(52 211 153 / 0.35), inset 0 0 18px rgb(52 211 153 / 0.08); }
+    50% { box-shadow: 0 0 0 1px rgb(52 211 153 / 0.95), 0 0 30px rgb(52 211 153 / 0.6), inset 0 0 26px rgb(52 211 153 / 0.16); }
+  }
+  @keyframes neon-wait {
+    0%, 100% { box-shadow: 0 0 0 1px rgb(244 63 94 / 0.4), 0 0 10px rgb(244 63 94 / 0.22), inset 0 0 16px rgb(244 63 94 / 0.06); }
+    50% { box-shadow: 0 0 0 1px rgb(244 63 94 / 0.9), 0 0 28px rgb(244 63 94 / 0.55), inset 0 0 26px rgb(244 63 94 / 0.16); }
+  }
+  @keyframes pop-check {
+    from { transform: scale(0.3) rotate(-25deg); opacity: 0; }
+    to { transform: none; opacity: 1; }
+  }
 
   /* suppression : la carte tremble, se fissure (rougit), puis bascule et tombe */
   @keyframes crash {
@@ -479,6 +497,10 @@ body::before {
   z-index: 5;
 }
 @media (prefers-reduced-motion: reduce) {
+  /* sans animation : le halo reste, fixe */
+  .animate-neon-ok { animation: none; box-shadow: 0 0 0 1px rgb(52 211 153 / 0.8), 0 0 20px rgb(52 211 153 / 0.45); }
+  .animate-neon-wait, .animate-neon-late { animation: none; box-shadow: 0 0 0 1px rgb(244 63 94 / 0.7), 0 0 18px rgb(244 63 94 / 0.4); }
+  .animate-pop-check { animation: none; }
   .animate-crash {
     animation: fade 0.3s reverse forwards;
   }

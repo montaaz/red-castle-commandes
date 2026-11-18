@@ -174,7 +174,10 @@ const one = async (t: Tx, id: number) => (await fetchOrders("o.id = $1", [id], "
 // ───────────────────────── utilisateurs ─────────────────────────
 const USER_LIST_SELECT = USER_SELECT.replace(
   `(u.face_descriptor IS NOT NULL) AS "hasFace"`,
-  `(u.face_descriptor IS NOT NULL) AS "hasFace", u.active, u.manager_id AS "managerId", u.last_login_at AS "lastLoginAt"`,
+  `(u.face_descriptor IS NOT NULL) AS "hasFace", u.active, u.manager_id AS "managerId", u.last_login_at AS "lastLoginAt",
+         u.phone, to_char(u.order_deadline, 'HH24:MI') AS "orderDeadline",
+         (SELECT string_agg(r.kind || ':' || r.status, ',' ORDER BY r.id) FROM order_reminders r
+           WHERE r.user_id = u.id AND r.kind <> 'TEST' AND r.day = (now() AT TIME ZONE '${TZ.replace(/[^A-Za-z0-9_/+-]/g, "")}')::date) AS "remindersToday"`,
 );
 
 function eventVisible(ev: LiveEvent, u: SessionUser): boolean {
@@ -675,6 +678,12 @@ export const resolvers = {
       );
     },
 
+    whatsappStatus: async (_: unknown, __: unknown, ctx: Ctx) => {
+      need(ctx, "ADMIN", "MANAGER");
+      const s = await q1<Row>(`SELECT value, updated_at, (updated_at > now() - interval '2 minutes') AS online FROM app_state WHERE key = 'whatsapp'`);
+      return { online: !!s?.online, session: s?.value?.session ?? null, checkedAt: s?.updated_at ?? null };
+    },
+
     events: async (_: unknown, a: { limit?: number; pointId?: number; dates?: string[] }, ctx: Ctx) => {
       const u = need(ctx, "ADMIN", "MANAGER");
       const limit = Math.min(Math.max(a.limit ?? 50, 1), 300);
@@ -750,6 +759,21 @@ export const resolvers = {
         await logEvent(t, { pointId: c.point_id, departmentId: c.department_id, targetUserId: u.id, actorId: u.id, action: "COMPLAINT_CANCELLED", message: `Réclamation ${c.code} retirée par ${u.fullName}` });
         return true;
       });
+    },
+
+    // essai WhatsApp : la ligne est déposée ici, le service de rappels l'envoie (lui seul parle à WhatsApp)
+    testWhatsApp: async (_: unknown, a: { userId: number; voice?: boolean | null }, ctx: Ctx) => {
+      const u = need(ctx, "ADMIN");
+      const target = await q1<Row>(`SELECT id, full_name, phone FROM users WHERE id = $1 AND active`, [a.userId]);
+      if (!target) throw fail("Utilisateur introuvable.", "NOT_FOUND");
+      if (!target.phone) throw fail("Enregistrez d'abord un numéro WhatsApp pour cette personne.");
+      const recent = await q1<{ n: number }>(`SELECT count(*)::int AS n FROM order_reminders WHERE kind = 'TEST' AND created_at > now() - interval '10 minutes'`);
+      if (recent!.n >= 10) throw fail("Trop d'essais en peu de temps. Réessayez dans quelques minutes.", "RATE_LIMITED");
+      await tx(async (t) => {
+        await t.q(`INSERT INTO order_reminders (user_id, day, kind, voice) VALUES ($1, (now() AT TIME ZONE $2)::date, 'TEST', $3)`, [target.id, TZ, !!a.voice]);
+        await logEvent(t, { actorId: u.id, action: "TEAM", message: `Essai WhatsApp demandé pour ${target.full_name}` });
+      });
+      return true;
     },
 
     seeComplaints: async (_: unknown, __: unknown, ctx: Ctx) => {
@@ -1215,6 +1239,18 @@ export const resolvers = {
       if (input.password != null && input.password !== "" && String(input.password).length < 8) throw fail("Mot de passe : 8 caractères minimum.");
       if (!input.id && !input.password) throw fail("Un mot de passe initial est obligatoire.");
       if (input.id === u.id && (role !== u.role || input.active === false)) throw fail("Vous ne pouvez pas modifier votre propre rôle ni désactiver votre compte.");
+      // numéro WhatsApp : chiffres seulement ; un numéro tunisien à 8 chiffres reçoit l'indicatif 216
+      const setPhone = "phone" in input;
+      let phone: string | null = null;
+      if (setPhone && input.phone != null && String(input.phone).trim() !== "") {
+        phone = String(input.phone).replace(/\D/g, "").replace(/^00/, "");
+        if (phone.length === 8) phone = `216${phone}`;
+        if (phone.length < 10 || phone.length > 15) throw fail("Numéro WhatsApp invalide : indiquez-le avec l'indicatif (ex. 216 20 123 456).");
+      }
+      // heure limite personnelle : la direction seulement
+      const setDeadline = u.role === "ADMIN" && "orderDeadline" in input;
+      const deadline: string | null = setDeadline && input.orderDeadline ? String(input.orderDeadline) : null;
+      if (deadline && !/^([01]\d|2[0-3]):[0-5]\d$/.test(deadline)) throw fail("Heure limite invalide (format HH:MM).");
 
       return friendly(
         () =>
@@ -1253,14 +1289,15 @@ export const resolvers = {
                         must_change_password = CASE WHEN $8::text IS NOT NULL AND $9 THEN TRUE ELSE must_change_password END,
                         face_descriptor = CASE WHEN $8::text IS NOT NULL THEN NULL ELSE face_descriptor END,
                         session_version = session_version + CASE WHEN $8::text IS NOT NULL OR $7 IS FALSE OR role <> $4
-                          OR point_id IS DISTINCT FROM $5 OR department_id IS DISTINCT FROM $6 THEN 1 ELSE 0 END WHERE id = $1`,
-                [id, fullName, username, role, pointId, departmentId, input.active ?? null, hash, id !== u.id, hash ? sealPassword(String(input.password)) : null],
+                          OR point_id IS DISTINCT FROM $5 OR department_id IS DISTINCT FROM $6 THEN 1 ELSE 0 END,
+                        phone = CASE WHEN $11 THEN $12 ELSE phone END, order_deadline = CASE WHEN $13 THEN $14::time ELSE order_deadline END WHERE id = $1`,
+                [id, fullName, username, role, pointId, departmentId, input.active ?? null, hash, id !== u.id, hash ? sealPassword(String(input.password)) : null, setPhone, phone, setDeadline, deadline],
               );
             } else {
               id = (await t.q1<Row>(
-                `INSERT INTO users (full_name, username, password_hash, role, point_id, department_id, manager_id, active, must_change_password, password_enc)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8, TRUE, $9) RETURNING id`,
-                [fullName, username, hash, role, pointId, departmentId, u.role === "MANAGER" ? u.id : null, input.active ?? true, sealPassword(String(input.password))],
+                `INSERT INTO users (full_name, username, password_hash, role, point_id, department_id, manager_id, active, must_change_password, password_enc, phone, order_deadline)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8, TRUE, $9, $10, $11::time) RETURNING id`,
+                [fullName, username, hash, role, pointId, departmentId, u.role === "MANAGER" ? u.id : null, input.active ?? true, sealPassword(String(input.password)), phone, deadline],
               ))!.id;
             }
             await logEvent(t, {

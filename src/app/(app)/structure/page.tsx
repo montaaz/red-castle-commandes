@@ -4,6 +4,7 @@ import { AlarmClock, ChefHat, Pencil, Plus, Store } from "lucide-react";
 import { gql, useQuery } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { ErrorBox, Guard, Loading, Modal, PageHeader, Spinner } from "@/components/ui";
+import { TimePicker } from "@/components/time-picker";
 
 type D = { id: number; pointId: number; name: string; icon: string; active: boolean };
 type P = { id: number; name: string; kind: string; address: string | null; orderDeadline: string; active: boolean; departments: D[] };
@@ -104,7 +105,7 @@ function Structure() {
             <div><label className="label" htmlFor="pa">Adresse</label><input id="pa" className="input" maxLength={160} value={pf.address} onChange={(e) => setPf({ ...pf, address: e.target.value })} /></div>
             <div>
               <label className="label" htmlFor="pd">Heure limite de commande</label>
-              <input id="pd" type="time" className="input" required value={pf.orderDeadline} onChange={(e) => setPf({ ...pf, orderDeadline: e.target.value })} />
+              <TimePicker id="pd" value={pf.orderDeadline} onChange={(v) => setPf({ ...pf, orderDeadline: v })} ariaLabel="Heure limite" />
               <p className="mt-1.5 text-xs text-mute">Passé cette heure, les départements sans commande déclenchent une alerte sonore.</p>
             </div>
             {formError && <ErrorBox message={formError} />}

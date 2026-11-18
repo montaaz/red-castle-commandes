@@ -391,6 +391,28 @@ try {
     ok(["COMPLAINT", "COMPLAINT_ACCEPTED", "COMPLAINT_REJECTED", "COMPLAINT_CANCELLED"].every((a) => evAdm.data?.events.some((e) => e.action === a)), "chaque étape est tracée pour la direction");
   }
 
+  // ───────────────────────── rappels WhatsApp ─────────────────────────
+  group("Rappels WhatsApp (numéro, heure limite personnelle)");
+  {
+    const save = (cookie, extra) => gql(cookie, `mutation($input: UserInput!) { saveUser(input: $input) { id phone orderDeadline } }`, { input: { id: ids.empB, fullName: "Test EMPLOYEE", username: "test.employee.b", role: "EMPLOYEE", pointId: pB.id, departmentId: deptB.id, ...extra } });
+    const s1 = await save(C.admin, { phone: "+216 20 123 456", orderDeadline: "15:00" });
+    ok(s1.data?.saveUser?.phone === "21620123456" && s1.data.saveUser.orderDeadline === "15:00", "direction : numéro et heure limite personnelle enregistrés", s1.error);
+    ok((await save(C.admin, { phone: "20 123 456" })).data?.saveUser?.phone === "21620123456", "numéro à 8 chiffres : indicatif 216 ajouté");
+    ok((await save(C.admin, { phone: "123" })).error != null, "numéro trop court refusé");
+    ok((await save(C.admin, { orderDeadline: "25:99" })).error != null && (await save(C.admin, { orderDeadline: "15:00'; DROP TABLE users; --" })).error != null, "heure limite invalide refusée");
+    const s2 = await save(C.mgrB, { orderDeadline: "09:00", phone: "+216 22 333 444" });
+    ok(s2.data?.saveUser?.orderDeadline === "15:00" && s2.data.saveUser.phone === "21622333444", "manager : peut changer le numéro, pas l'heure limite");
+    ok((await save(C.admin, {})).data?.saveUser?.phone === "21622333444", "une modification sans numéro ne l'efface pas");
+    const test = (cookie, id) => gql(cookie, `mutation($id: Int!) { testWhatsApp(userId: $id) }`, { id });
+    ok(denied(await test(C.mgrB, ids.empB)) && denied(await test(C.empB, ids.empB)) && denied(await test(null, ids.empB)), "essai WhatsApp réservé à la direction");
+    ok((await test(C.admin, ids.emp)).error != null, "essai refusé sans numéro enregistré");
+    ok((await test(C.admin, ids.empB)).data?.testWhatsApp === true && (await sql(`SELECT count(*)::int n FROM order_reminders WHERE user_id = $1 AND kind = 'TEST' AND status = 'PENDING'`, [ids.empB]))[0].n === 1, "essai mis en file pour le service de rappels");
+    await sql(`DELETE FROM order_reminders WHERE user_id = $1`, [ids.empB]); // le service ne doit rien envoyer à ce faux numéro
+    ok(denied(await gql(C.emp, `{ whatsappStatus { online } }`)) && (await gql(C.admin, `{ whatsappStatus { online session } }`)).data?.whatsappStatus != null, "état du service visible par la direction, pas par un employé");
+    const cleared = await save(C.admin, { phone: "", orderDeadline: null });
+    ok(cleared.data?.saveUser?.phone == null && cleared.data.saveUser.orderDeadline == null, "numéro et heure limite effaçables");
+  }
+
   // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────
   group("Stock, factures et transformations");
   ok(denied(await gql(C.mgrA, "{ stockItems { id } }")), "manager : stock de la cuisine refusé");

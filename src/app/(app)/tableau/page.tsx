@@ -9,6 +9,7 @@ import { OrdersModal, type OrdersView } from "@/components/orders-modal";
 import { Insights } from "@/components/insights";
 import { DatePicker, periodLabel } from "@/components/date-picker";
 import { ErrorBox, Guard, Loading, Modal } from "@/components/ui";
+import { TimePicker } from "@/components/time-picker";
 import { STATUS, fmtCountdown, fmtDuration, fmtQty, fmtTime, timeAgo } from "@/lib/format";
 
 type Dash = {
@@ -470,7 +471,7 @@ function Tableau() {
         {deadline && (
           <div>
             <label htmlFor="deadline-time" className="label">Les départements doivent avoir commandé avant</label>
-            <input id="deadline-time" type="time" className="input !text-lg !font-bold" required value={deadline.time} onChange={(e) => setDeadline({ ...deadline, time: e.target.value })} />
+            <TimePicker id="deadline-time" className="!text-lg" value={deadline.time} onChange={(v) => setDeadline({ ...deadline, time: v })} ariaLabel="Heure limite" />
             <p className="mt-3 text-sm leading-relaxed text-mute">
               30 minutes avant cette heure, les départements qui n&apos;ont pas encore commandé sont signalés. Une fois l&apos;heure passée, une alarme sonne chez le manager et la direction, avec le nom des départements, et se répète toutes les 5 minutes jusqu&apos;à ce que la commande soit passée.
             </p>

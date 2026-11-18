@@ -14,3 +14,6 @@ backups
 !.env.example
 .vercel
 .sentry-native
+
+# session WhatsApp Web du service d'appels (donne accès au compte)
+.whatsapp-call/

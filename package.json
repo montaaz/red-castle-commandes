@@ -13,6 +13,9 @@
     "db:demo": "node scripts/seed-demo.mjs",
     "db:demo-stock": "node scripts/seed-stock-demo.mjs",
     "db:passwords": "node scripts/backfill-passwords.mjs",
+    "whatsapp": "node scripts/whatsapp-reminders.mjs",
+    "whatsapp:link": "node scripts/whatsapp-call.mjs link",
+    "whatsapp:call": "node scripts/whatsapp-call.mjs call",
     "models": "node scripts/copy-models.mjs",
     "postinstall": "node scripts/copy-models.mjs"
   },

@@ -236,3 +236,31 @@ CREATE INDEX IF NOT EXISTS complaints_author_idx ON complaints (author_id, creat
 CREATE INDEX IF NOT EXISTS complaints_status_idx ON complaints (status, created_at DESC);
 -- Événement adressé à une seule personne (l'auteur d'une réclamation) en plus de la direction.
 ALTER TABLE order_events ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+
+-- ───────── Rappels WhatsApp de la commande du jour ─────────
+-- Chaque personne peut avoir son numéro WhatsApp et sa propre heure limite (sinon celle de son point de vente).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;            -- chiffres seulement, indicatif compris (216…)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS order_deadline TIME;
+-- Un rappel par personne, par jour et par type : message à l'heure limite, message vocal dix minutes après.
+-- Les lignes « TEST » sont des essais demandés depuis l'écran Équipe. Le service scripts/whatsapp-reminders.mjs les envoie.
+CREATE TABLE IF NOT EXISTS order_reminders (
+  id         SERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day        DATE NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('MESSAGE','VOICE','TEST')),
+  status     TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT','FAILED')),
+  error      TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at    TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS order_reminders_once_idx ON order_reminders (user_id, day, kind) WHERE kind <> 'TEST';
+CREATE INDEX IF NOT EXISTS order_reminders_pending_idx ON order_reminders (status) WHERE status = 'PENDING';
+-- État de services annexes (ex. le service WhatsApp signale qu'il tourne).
+CREATE TABLE IF NOT EXISTS app_state (
+  key        TEXT PRIMARY KEY,
+  value      JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Nouvel essai après un échec d'envoi (3 tentatives au plus) ; essai « avec message vocal » depuis l'écran Équipe.
+ALTER TABLE order_reminders ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE order_reminders ADD COLUMN IF NOT EXISTS voice BOOLEAN NOT NULL DEFAULT FALSE;

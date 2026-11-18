@@ -7,6 +7,10 @@ import { useApp } from "@/components/app-context";
 import { Empty, ErrorBox, Guard, Loading, Modal, PageHeader, Spinner, Stepper } from "@/components/ui";
 import { fmtCountdown, fmtQty } from "@/lib/format";
 import { ComplaintForm } from "@/components/complaints";
+import { Select } from "@/components/select";
+
+/** Vêtements : le motif de la demande se choisit dans une liste ; « Autre » laisse écrire. */
+const REASONS = ["Tenue perdue", "Tenue déchirée", "Nouvel employé"];
 
 type CatalogItem = { id: number; kind: string; category: string; name: string; unit: string; sizes: string[]; icon: string; maxQty: number | null; usualQty: number | null };
 type Kind = "VETEMENT" | "PRODUIT";
@@ -57,6 +61,7 @@ function Commander() {
   const [zeros, setZeros] = useState<Record<string, true>>({}); // lignes mises à 0 volontairement (« pas besoin »)
   const [flash, setFlash] = useState<number | null>(null); // ligne à compléter, mise en évidence
   const [note, setNote] = useState("");
+  const [otherReason, setOtherReason] = useState(false); // « Autre » choisi : le texte est libre
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [activeSize, setActiveSize] = useState<Record<number, string>>({});
@@ -91,6 +96,7 @@ function Commander() {
       setCart(d?.cart ?? {});
       setZeros(d?.zeros ?? {});
       setNote(d?.note ?? "");
+      setOtherReason(false);
     } catch {
       setCart({});
       setZeros({});
@@ -191,6 +197,7 @@ function Commander() {
       setCart({});
       setZeros({});
       setNote("");
+      setOtherReason(false);
       setCartOpen(false);
       setDone(d.createOrder);
     } catch (e) {
@@ -264,8 +271,28 @@ function Commander() {
         </ul>
       )}
       <div className="mt-4">
-        <label htmlFor="note" className="label">Note pour le manager / la cuisine (facultatif)</label>
-        <textarea id="note" className="input min-h-20 resize-y" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="ex. livraison avant 10 h, événement samedi…" />
+        {kind === "VETEMENT" ? (
+          (() => {
+            // un texte déjà saisi qui n'est pas dans la liste (brouillon repris) s'affiche sous « Autre »
+            const other = otherReason || (!!note && !REASONS.includes(note));
+            return (
+              <>
+                <label htmlFor="reason" className="label">Motif de la demande (facultatif)</label>
+                <Select id="reason" ariaLabel="Motif de la demande" placeholder="Choisir un motif…" value={other ? "AUTRE" : note}
+                  onChange={(v) => { setOtherReason(v === "AUTRE"); setNote(v === "AUTRE" ? "" : v); }}
+                  options={[{ value: "", label: "Aucun motif" }, ...REASONS.map((r) => ({ value: r, label: r })), { value: "AUTRE", label: "Autre…", hint: "Écrire le motif" }]} />
+                {other && (
+                  <textarea id="note" aria-label="Précisez le motif" autoFocus className="input mt-2 min-h-20 resize-y" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Précisez le motif…" />
+                )}
+              </>
+            );
+          })()
+        ) : (
+          <>
+            <label htmlFor="note" className="label">Note pour le manager / la cuisine (facultatif)</label>
+            <textarea id="note" className="input min-h-20 resize-y" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="ex. livraison avant 10 h, événement samedi…" />
+          </>
+        )}
       </div>
       {lateWarn && (
         <p className="mt-3 flex items-start gap-2 rounded-lg border border-crimson-500/40 bg-crimson-500/10 px-3 py-2 text-xs text-rose-200">
