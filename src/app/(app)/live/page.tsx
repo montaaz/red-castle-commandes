@@ -18,7 +18,7 @@ import type { DeptState, LiveScene, Pick } from "@/components/live/scene";
 type Data = {
   points: { id: number; name: string; kind: string; departments: { id: number; name: string; icon: string; active: boolean }[] }[];
   todayStatus: { departmentId: number; departmentName: string; icon: string; pointId: number; pointName: string; deadline: string; minutesLeft: number; state: DeptState["state"]; ordersCount: number }[];
-  orders: { id: number; code: string; status: string; pointId: number; pointName: string; departmentId: number; departmentName: string; shippedAt: string | null }[];
+  orders: { id: number; code: string; status: string; pointId: number; pointName: string; departmentId: number; departmentName: string; shippedAt: string | null; items: { kitchenDepartmentId: number | null }[] }[];
   dashboard: { kpis: { ordersToday: number; pendingValidation: number; toAccept: number; inPreparation: number; inDelivery: number; receivedToday: number; lateToday: number } };
   events: { id: number; orderId: number | null; orderCode: string | null; pointName: string | null; actorName: string | null; action: string; message: string; createdAt: string }[];
 };
@@ -27,7 +27,7 @@ const ACTIVE = ["EN_ATTENTE", "VALIDEE", "ACCEPTEE", "EN_LIVRAISON"];
 const Q = `{
   points { id name kind departments { id name icon active } }
   todayStatus { departmentId departmentName icon pointId pointName deadline minutesLeft state ordersCount }
-  orders(filter: { statuses: ["EN_ATTENTE", "VALIDEE", "ACCEPTEE", "EN_LIVRAISON"], limit: 250 }) { id code status pointId pointName departmentId departmentName shippedAt }
+  orders(filter: { statuses: ["EN_ATTENTE", "VALIDEE", "ACCEPTEE", "EN_LIVRAISON"], limit: 250 }) { id code status pointId pointName departmentId departmentName shippedAt items { kitchenDepartmentId } }
   dashboard { kpis { ordersToday pendingValidation toAccept inPreparation inDelivery receivedToday lateToday } }
   events(limit: 120) { id orderId orderCode pointName actorName action message createdAt }
 }`;
@@ -82,6 +82,8 @@ function Live() {
 
   const depts = useMemo(() => new Map((data?.todayStatus ?? []).map((d) => [d.departmentId, d])), [data]);
   const salePoints = useMemo(() => (data?.points ?? []).filter((p) => p.kind === "VENTE"), [data]);
+  // départements de la Cuisine Centrale : les lignes des commandes se répartissent entre eux
+  const kitchenDepts = useMemo(() => (data?.points ?? []).filter((p) => p.kind === "CENTRALE").flatMap((p) => p.departments).filter((d) => d.active), [data]);
   const orders = useMemo(() => data?.orders ?? [], [data]);
   const count = useCallback((f: (o: Data["orders"][number]) => boolean) => orders.filter(f).length, [orders]);
 
@@ -139,11 +141,12 @@ function Live() {
     const s = scene.current;
     if (!s || !ready || !data) return;
     s.setLayout(salePoints.map((p) => ({ id: p.id, name: p.name, departments: p.departments.filter((d) => d.active) })));
+    s.setKitchenDepartments(kitchenDepts.map((d) => d.id));
     const states = new Map<number, DeptState>();
     for (const d of data.todayStatus) states.set(d.departmentId, { state: d.state, waiting: count((o) => o.departmentId === d.departmentId && o.status === "EN_ATTENTE") });
     s.setDeptStates(states);
     s.setOrders(orders);
-  }, [ready, data, salePoints, orders, count]);
+  }, [ready, data, salePoints, kitchenDepts, orders, count]);
 
   useEffect(() => scene.current?.setAutoRotate(rotate), [rotate, ready]);
   useEffect(() => scene.current?.setTheme(theme), [theme, ready]);
@@ -295,6 +298,22 @@ function Live() {
               <span className="rounded-full bg-violet-400/20 px-1.5 py-0.5 text-violet-300">{count((o) => o.status === "ACCEPTEE")} en préparation</span>
             </span>
           </button>
+          {kitchenDepts.map((d) => {
+            const has = (o: Data["orders"][number]) => o.items.some((i) => i.kitchenDepartmentId === d.id);
+            const toAccept = count((o) => o.status === "VALIDEE" && has(o)), prep = count((o) => o.status === "ACCEPTEE" && has(o));
+            return (
+              <button key={d.id} ref={label(`kdept:${d.id}`)}
+                onClick={() => setView({ title: `${d.icon} ${d.name}`, subtitle: "Cuisine Centrale · à accepter et en préparation", filter: { kitchenDepartmentId: d.id, statuses: ["VALIDEE", "ACCEPTEE"] }, emptyHint: "Aucune commande en cours pour ce département de la cuisine." })}
+                aria-label={`${d.name} : ${toAccept} à accepter, ${prep} en préparation`}
+                title={d.name}
+                className={`group pointer-events-auto absolute top-0 left-0 invisible flex origin-bottom cursor-pointer items-center gap-1.5 rounded-full border-2 border-gold-400/70 bg-ink-900/85 py-1 pr-2 pl-1.5 text-xs font-semibold whitespace-nowrap text-cream shadow-lg backdrop-blur hover:z-10 hover:border-gold-300`}>
+                <span className="text-base leading-none">{d.icon}</span>
+                <span className="hidden group-hover:inline group-focus-visible:inline">{d.name}</span>
+                {toAccept > 0 && <span className="grid h-5 min-w-5 place-items-center rounded-full bg-sky-400 px-1 text-[11px] font-bold text-ink-950" title="à accepter">{toAccept}</span>}
+                {prep > 0 && <span className="grid h-5 min-w-5 place-items-center rounded-full bg-violet-400 px-1 text-[11px] font-bold text-ink-950" title="en préparation">{prep}</span>}
+              </button>
+            );
+          })}
           {data.todayStatus.map((d) => {
             const waiting = count((o) => o.departmentId === d.departmentId && o.status === "EN_ATTENTE");
             return (

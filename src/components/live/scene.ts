@@ -45,6 +45,7 @@ export class LiveScene {
   private anchors = new Map<string, THREE.Vector3>();
   private pickables: THREE.Object3D[] = [];
   private stations = new Map<number, Station>();
+  private kitchenDepts: { key: string; group: THREE.Group | null } = { key: "", group: null };
   private pointSide = new Map<number, number>(); // pointId → -1 (gauche) | +1 (droite)
   private vans = new Map<number, Van>();
   private walkers: Walker[] = [];
@@ -454,6 +455,41 @@ export class LiveScene {
       const hit = this.box(this.scene, POINT_W, 1, POINT_D, new THREE.MeshBasicMaterial({ visible: false }), cx, 0.5, POINT_Z, false);
       hit.userData.pick = { type: "point", id: p.id } satisfies Pick;
       this.pickables.push(hit);
+    });
+  }
+
+  /**
+   * Départements de la Cuisine Centrale : un comptoir avec sa balise dorée par département, alignés devant
+   * les îlots de préparation. L'étiquette HTML « kdept:<id> » de la page vient se poser au-dessus.
+   */
+  setKitchenDepartments(ids: number[]) {
+    const key = ids.join(",");
+    if (key === this.kitchenDepts.key) return;
+    for (const id of this.kitchenDepts.key.split(",").filter(Boolean)) this.anchors.delete(`kdept:${id}`);
+    if (this.kitchenDepts.group) this.scene.remove(this.kitchenDepts.group);
+    const g = new THREE.Group();
+    g.position.set(KITCHEN.x, 0, KITCHEN.z);
+    this.scene.add(g);
+    this.kitchenDepts = { key, group: g };
+    const steel = this.mat(C.steel, { rough: 0.35, metal: 0.7 });
+    const gold = this.mat(C.gold, { rough: 0.3, metal: 0.75 });
+    const span = KITCHEN.w - 12; // d'un bout à l'autre de la cuisine, pour que les étiquettes ne se touchent pas
+    ids.forEach((id, i) => {
+      const lx = ids.length === 1 ? 0 : -span / 2 + (i * span) / (ids.length - 1);
+      const lz = 7.4;
+      this.box(g, 4.2, 1.15, 1.5, steel, lx, 1.08, lz);
+      this.box(g, 4.4, 0.12, 1.7, gold, lx, 1.71, lz, false);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.7, 8), this.mat(C.black, { metal: 0.6, rough: 0.4 }));
+      pole.position.set(lx, 2.6, lz);
+      g.add(pole);
+      const lamp = new THREE.Mesh(this.geo.sphere, this.glow(C.gold, 1.8));
+      lamp.scale.setScalar(0.46);
+      lamp.position.set(lx, 3.6, lz);
+      g.add(lamp);
+      const cook = this.person(C.white, { hat: true });
+      cook.position.set(lx + 1.1, 0.5, lz - 1.5);
+      g.add(cook);
+      this.anchors.set(`kdept:${id}`, new THREE.Vector3(KITCHEN.x + lx, 4.6, KITCHEN.z + lz));
     });
   }
 
