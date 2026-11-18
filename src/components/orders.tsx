@@ -8,7 +8,7 @@ import { useApp } from "./app-context";
 import { PdfButton } from "./pdf-button";
 import { ErrorBox, Loading, Modal, Spinner, StatusBadge, Stepper } from "./ui";
 
-export type Item = { id: number; articleId: number; name: string; icon: string; unit: string; category: string; size: string | null; qtyRequested: number; qtyValidated: number | null; qtyReceived: number | null };
+export type Item = { id: number; articleId: number; name: string; icon: string; unit: string; category: string; size: string | null; qtyRequested: number; qtyValidated: number | null; qtyReceived: number | null; kitchenDepartmentId: number | null; kitchenDepartmentName: string | null; kitchenDepartmentIcon: string | null };
 export type Order = {
   id: number; code: string; kind: string; status: Status; note: string | null; isLate: boolean; rejectReason: string | null;
   pointId: number; pointName: string; departmentId: number; departmentName: string; departmentIcon: string;
@@ -22,7 +22,7 @@ export const ORDER_FIELDS = `
   id code kind status note isLate rejectReason pointId pointName departmentId departmentName departmentIcon
   createdById createdByName validatedByName acceptedByName shippedByName receivedByName
   createdAt validatedAt acceptedAt shippedAt receivedAt
-  items { id articleId name icon unit category size qtyRequested qtyValidated qtyReceived }`;
+  items { id articleId name icon unit category size qtyRequested qtyValidated qtyReceived kitchenDepartmentId kitchenDepartmentName kitchenDepartmentIcon }`;
 
 export const shortPoint = (n: string) => n.replace("Red Castle ", "");
 const effQty = (i: Item) => i.qtyReceived ?? i.qtyValidated ?? i.qtyRequested;
@@ -77,6 +77,18 @@ export function OrderCard({ order, onOpen, action, crashing = false, onDelete }:
           <StatusBadge status={order.status} kitchen={me.role === "KITCHEN"} />
         </div>
 
+        {/* cuisine et direction : entre quels départements de la Cuisine Centrale la commande se répartit */}
+        {(me.role === "KITCHEN" || me.role === "ADMIN") && (() => {
+          const parts = new Map<string, number>();
+          for (const i of order.items) if (effQty(i) > 0 && i.kitchenDepartmentName) parts.set(`${i.kitchenDepartmentIcon ?? ""} ${i.kitchenDepartmentName}`, (parts.get(`${i.kitchenDepartmentIcon ?? ""} ${i.kitchenDepartmentName}`) ?? 0) + 1);
+          return parts.size ? (
+            <div className="flex w-full flex-wrap gap-1.5">
+              {[...parts].map(([name, n]) => (
+                <span key={name} className="rounded-full border border-gold-500/35 bg-gold-400/10 px-2 py-0.5 text-[11px] font-semibold text-gold-200">{name} · {n}</span>
+              ))}
+            </div>
+          ) : null;
+        })()}
         <ul className="w-full space-y-1 text-sm">
           {shown.map((i) => (
             <li key={i.id} className="flex items-baseline justify-between gap-3">
@@ -454,13 +466,16 @@ export function OrderDrawer({ id, onClose, onRemoving, onRemoveFailed }: { id: n
                 const base = editMode === "receive" ? (i.qtyValidated ?? 0) : editMode === "edit" ? currentQty(i) : i.qtyRequested;
                 const diff = editMode && qty[i.id] !== base;
                 return (
-                  <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-3">
+                  <li key={i.id} className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-3 ${me.role === "KITCHEN" && me.departmentId != null && i.kitchenDepartmentId !== me.departmentId ? "opacity-45" : ""}`}>
                     <div className="min-w-0 flex-1 basis-40">
                       <p className="truncate text-sm font-medium text-cream">
                         <span className="mr-2">{i.icon}</span>
                         {i.name}
                         {i.size && <span className="ml-2 rounded bg-white/8 px-1.5 py-0.5 text-[11px] font-semibold text-gold-300">Taille {i.size}</span>}
                       </p>
+                      {(me.role === "KITCHEN" || me.role === "ADMIN") && i.kitchenDepartmentName && (
+                        <p className="mt-0.5"><span className="rounded-full border border-gold-500/35 bg-gold-400/10 px-2 py-0.5 text-[11px] font-semibold text-gold-200">{i.kitchenDepartmentIcon} {i.kitchenDepartmentName}</span></p>
+                      )}
                       <p className="mt-0.5 text-xs text-mute tabular-nums">
                         Demandé {fmtQty(i.qtyRequested)} {i.unit}
                         {i.qtyValidated != null && i.qtyValidated !== i.qtyRequested && <span className="text-amber-300"> → validé {fmtQty(i.qtyValidated)}</span>}

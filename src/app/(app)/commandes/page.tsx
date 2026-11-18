@@ -42,6 +42,7 @@ export default function CommandesPage() {
   const [debounced, setDebounced] = useState("");
   const [kind, setKind] = useState("");
   const [pointId, setPointId] = useState(0);
+  const [kitchenDept, setKitchenDept] = useState(0); // département de la Cuisine Centrale
   const [days, setDays] = useState(30);
   const [accepting, setAccepting] = useState<number | null>(null);
   const [crashing, setCrashing] = useState<number[]>([]); // cartes en cours de suppression (animation)
@@ -69,13 +70,13 @@ export default function CommandesPage() {
   }, [search]);
 
   const filter = useMemo(
-    () => ({ statuses: everywhere && debounced ? null : current.statuses, search: debounced || null, kind: kind || null, pointId: pointId || null, days: everywhere && debounced ? 365 : current.history ? days : null, limit: 200 }),
-    [current, debounced, kind, pointId, days, everywhere],
+    () => ({ statuses: everywhere && debounced ? null : current.statuses, search: debounced || null, kind: kind || null, pointId: pointId || null, kitchenDepartmentId: kitchenDept || null, days: everywhere && debounced ? 365 : current.history ? days : null, limit: 200 }),
+    [current, debounced, kind, pointId, kitchenDept, days, everywhere],
   );
   const { data, error, loading, refetch } = useQuery<{ orders: Order[] }>(`query($filter: OrderFilter) { orders(filter: $filter) { ${ORDER_FIELDS} } }`, { filter });
   const { data: counts } = useQuery<{ orderCounts: { status: string; count: number }[] }>(`{ orderCounts { status count } }`);
   const multiPoint = me.role === "ADMIN" || me.role === "KITCHEN";
-  const { data: pts } = useQuery<{ points: { id: number; name: string; kind: string }[] }>(`{ points { id name kind } }`, undefined, { skip: !multiPoint });
+  const { data: pts } = useQuery<{ points: { id: number; name: string; kind: string; departments: { id: number; name: string; icon: string; active: boolean }[] }[] }>(`{ points { id name kind departments { id name icon active } } }`, undefined, { skip: !multiPoint });
 
   const countOf = (t: Tab) => (t.history ? 0 : t.statuses.reduce((s, st) => s + (counts?.orderCounts.find((c) => c.status === st)?.count ?? 0), 0));
 
@@ -152,6 +153,14 @@ export default function CommandesPage() {
           <Select fit ariaLabel="Point de vente" value={pointId} onChange={setPointId}
             options={[{ value: 0, label: "Tous les points" }, ...(pts?.points ?? []).filter((p) => p.kind === "VENTE").map((p) => ({ value: p.id, label: shortPoint(p.name) }))]} />
         )}
+        {multiPoint && !(me.role === "KITCHEN" && me.departmentId != null) && (() => {
+          // un membre d'un département ne voit déjà que le sien : le filtre est pour le chef et la direction
+          const kd = (pts?.points ?? []).filter((p) => p.kind === "CENTRALE").flatMap((p) => p.departments).filter((d) => d.active);
+          return kd.length ? (
+            <Select fit ariaLabel="Département de la Cuisine Centrale" value={kitchenDept} onChange={setKitchenDept}
+              options={[{ value: 0, label: "Toute la cuisine", icon: "👨‍🍳" }, ...kd.map((d) => ({ value: d.id, label: d.name, icon: d.icon }))]} />
+          ) : null;
+        })()}
         {current.history && (
           <Select fit ariaLabel="Période" value={days} onChange={setDays}
             options={[{ value: 7, label: "7 derniers jours" }, { value: 30, label: "30 derniers jours" }, { value: 90, label: "3 derniers mois" }, { value: 365, label: "12 derniers mois" }]} />

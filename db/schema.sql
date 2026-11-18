@@ -264,3 +264,9 @@ CREATE TABLE IF NOT EXISTS app_state (
 -- Nouvel essai après un échec d'envoi (3 tentatives au plus) ; essai « avec message vocal » depuis l'écran Équipe.
 ALTER TABLE order_reminders ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE order_reminders ADD COLUMN IF NOT EXISTS voice BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- ───────── Départements de la Cuisine Centrale ─────────
+-- La Cuisine Centrale a ses propres départements (lignes de `departments` rattachées au point CENTRALE).
+-- Chaque article du catalogue est préparé par l'un d'eux : les lignes d'une commande se répartissent ainsi entre eux.
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS kitchen_department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS articles_kitchen_dept_idx ON articles (kitchen_department_id);

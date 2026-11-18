@@ -1,14 +1,17 @@
 "use client";
 import { useState } from "react";
-import { AlarmClock, ChefHat, Pencil, Plus, Store } from "lucide-react";
+import { AlarmClock, ChefHat, Pencil, Plus, Shuffle, Store } from "lucide-react";
 import { gql, useQuery } from "@/lib/client";
 import { useApp } from "@/components/app-context";
 import { ErrorBox, Guard, Loading, Modal, PageHeader, Spinner } from "@/components/ui";
 import { TimePicker } from "@/components/time-picker";
+import { Select } from "@/components/select";
+import { KIND_LABEL } from "@/lib/format";
 
 type D = { id: number; pointId: number; name: string; icon: string; active: boolean };
 type P = { id: number; name: string; kind: string; address: string | null; orderDeadline: string; active: boolean; departments: D[] };
 type PForm = { id: number; name: string; address: string; orderDeadline: string };
+type KCat = { kind: string; category: string; articles: number; kitchenDepartmentId: number | null; mixed: boolean };
 type DForm = { id: number | null; pointId: number; name: string; icon: string; active: boolean };
 
 export default function StructurePage() {
@@ -21,7 +24,21 @@ export default function StructurePage() {
 
 function Structure() {
   const { toast } = useApp();
-  const { data, error, loading, refetch } = useQuery<{ points: P[] }>(`{ points { id name kind address orderDeadline active departments { id pointId name icon active } } }`);
+  const { data, error, loading, refetch } = useQuery<{ points: P[]; kitchenCategories: KCat[] }>(`{ points { id name kind address orderDeadline active departments { id pointId name icon active } } kitchenCategories { kind category articles kitchenDepartmentId mixed } }`);
+  const [sharing, setSharing] = useState(false); // fenêtre « qui prépare quoi »
+  const [moving, setMoving] = useState<string | null>(null);
+  const cats = data?.kitchenCategories ?? [];
+  const assign = async (c: KCat, departmentId: number) => {
+    setMoving(`${c.kind}|${c.category}`);
+    try {
+      await gql(`mutation($kind: String!, $category: String!, $d: Int) { setCategoryKitchen(kind: $kind, category: $category, departmentId: $d) }`, { kind: c.kind, category: c.category, d: departmentId || null });
+      await refetch();
+    } catch (e) {
+      toast({ tone: "error", title: "Répartition impossible", body: (e as Error).message });
+    } finally {
+      setMoving(null);
+    }
+  };
   const [pf, setPf] = useState<PForm | null>(null);
   const [df, setDf] = useState<DForm | null>(null);
   const [saving, setSaving] = useState(false);
@@ -67,12 +84,20 @@ function Structure() {
                 </button>
               </div>
               {p.kind === "VENTE" && (
-                <>
                   <p className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-white/8 bg-ink-900/60 px-3.5 py-2.5 text-sm">
                     <AlarmClock className="size-4 text-gold-300" />
                     Heure limite de commande : <b className="text-cream tabular-nums">{p.orderDeadline}</b>
                   </p>
+              )}
+              {p.kind === "CENTRALE" && (
+                <p className="mt-4 rounded-xl border border-white/8 bg-ink-900/60 px-3.5 py-2.5 text-sm text-cream/90">
+                  Les commandes reçues se répartissent entre ces départements : chacun prépare les catégories d&apos;articles qui lui sont confiées.
+                </p>
+              )}
+              {(
+                <>
                   <p className="eyebrow mt-5 mb-2">Départements</p>
+                  {p.kind === "CENTRALE" && p.departments.length === 0 && <p className="mb-2 text-sm text-mute">Aucun département pour le moment : toute la cuisine prépare tout.</p>}
                   <ul className="space-y-1.5">
                     {p.departments.map((d) => (
                       <li key={d.id} className={`flex items-center justify-between gap-2 rounded-xl border border-white/8 px-3 py-1.5 ${d.active ? "" : "opacity-50"}`}>
@@ -80,6 +105,7 @@ function Structure() {
                           <span className="mr-2 text-lg">{d.icon}</span>
                           {d.name}
                           {!d.active && <span className="ml-2 text-xs text-rose-300">désactivé</span>}
+                          {p.kind === "CENTRALE" && (() => { const n = cats.filter((c) => c.kitchenDepartmentId === d.id).length; return <span className="ml-2 text-xs text-mute">{n} catégorie{n > 1 ? "s" : ""}</span>; })()}
                         </span>
                         <button className="btn-ghost !min-h-10 shrink-0 !px-2.5" aria-label={`Modifier ${d.name}`} onClick={() => { setFormError(null); setDf({ id: d.id, pointId: p.id, name: d.name, icon: d.icon, active: d.active }); }}>
                           <Pencil className="size-3.5" />
@@ -90,12 +116,50 @@ function Structure() {
                   <button className="btn-ghost mt-3 w-full" onClick={() => { setFormError(null); setDf({ id: null, pointId: p.id, name: "", icon: "🏷️", active: true }); }}>
                     <Plus className="size-4" /> Ajouter un département
                   </button>
+                  {p.kind === "CENTRALE" && p.departments.some((d) => d.active) && (
+                    <button className="btn-primary mt-2 w-full" onClick={() => setSharing(true)}>
+                      <Shuffle className="size-4" /> Répartir les catégories d&apos;articles
+                      {cats.some((c) => c.kitchenDepartmentId == null) && <span className="rounded-full bg-onbrand-soft px-2 py-0.5 text-[11px] font-bold text-onbrand">{cats.filter((c) => c.kitchenDepartmentId == null).length} à répartir</span>}
+                    </button>
+                  )}
                 </>
               )}
             </section>
           ))}
         </div>
       )}
+
+      {/* qui prépare quoi : chaque catégorie du catalogue est confiée à un département de la cuisine */}
+      <Modal open={sharing} onClose={() => setSharing(false)} title="Qui prépare quoi ?" eyebrow="Cuisine Centrale" size="lg"
+        footer={<button className="btn-primary" onClick={() => setSharing(false)}>Terminé</button>}>
+        {(() => {
+          const kd = (data?.points ?? []).filter((p) => p.kind === "CENTRALE").flatMap((p) => p.departments).filter((d) => d.active);
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-cream/85">Choisissez, pour chaque catégorie, le département de la cuisine qui la prépare. Les lignes des commandes suivent aussitôt : chaque département ne voit que les siennes.</p>
+              {["PRODUIT", "VETEMENT"].filter((k) => cats.some((c) => c.kind === k)).map((k) => (
+                <div key={k}>
+                  <p className="eyebrow mb-2">{KIND_LABEL[k]}</p>
+                  <ul className="divide-y divide-white/12 rounded-xl border border-white/8 bg-ink-900/60">
+                    {cats.filter((c) => c.kind === k).map((c) => (
+                      <li key={c.category} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3.5 py-2.5">
+                        <span className="min-w-0 flex-1 basis-40 text-sm break-words text-cream">
+                          {c.category} <span className="text-xs text-mute">· {c.articles} article{c.articles > 1 ? "s" : ""}{c.mixed ? " · partagée entre plusieurs départements" : ""}</span>
+                        </span>
+                        <span className="flex items-center gap-2">
+                          {moving === `${c.kind}|${c.category}` && <Spinner />}
+                          <Select fit ariaLabel={`Département pour ${c.category}`} value={c.kitchenDepartmentId ?? 0} onChange={(v) => assign(c, v)} disabled={moving != null}
+                            options={[{ value: 0, label: c.mixed ? "Partagée" : "Non répartie" }, ...kd.map((d) => ({ value: d.id, label: d.name, icon: d.icon }))]} />
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+      </Modal>
 
       <Modal open={!!pf} onClose={() => setPf(null)} title="Modifier le point" eyebrow="Structure" size="sm"
         footer={<><button className="btn-ghost" onClick={() => setPf(null)}>Annuler</button><button className="btn-primary" form="pf" disabled={saving}>{saving && <Spinner className="!text-onbrand" />} Enregistrer</button></>}>

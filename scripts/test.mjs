@@ -65,6 +65,7 @@ const cleanup = async () => {
   await sql(`DELETE FROM invoices WHERE supplier LIKE 'ZZ-TEST-%'`).catch(() => {});
   await sql(`DELETE FROM stock_items WHERE name LIKE 'ZZ-TEST-%'`).catch(() => {});
   await sql(`DELETE FROM articles WHERE name LIKE 'ZZ-TEST-%'`);
+  await sql(`DELETE FROM departments WHERE name LIKE 'ZZ-TEST-%'`);
 };
 await cleanup();
 // Le stock réel (hors articles ZZ-TEST) est photographié : les commandes de test livrées en font sortir
@@ -411,6 +412,62 @@ try {
     ok(denied(await gql(C.emp, `{ whatsappStatus { online } }`)) && (await gql(C.admin, `{ whatsappStatus { online session } }`)).data?.whatsappStatus != null, "état du service visible par la direction, pas par un employé");
     const cleared = await save(C.admin, { phone: "", orderDeadline: null });
     ok(cleared.data?.saveUser?.phone == null && cleared.data.saveUser.orderDeadline == null, "numéro et heure limite effaçables");
+  }
+
+  // ───────────────────────── départements de la Cuisine Centrale ─────────────────────────
+  group("Départements de la Cuisine Centrale (répartition des commandes)");
+  {
+    const dep = (cookie, input) => gql(cookie, `mutation($input: DepartmentInput!) { saveDepartment(input: $input) { id name } }`, { input });
+    const k1 = await dep(C.admin, { pointId: central.id, name: "ZZ-TEST-K1", icon: "🍳" });
+    const k2 = await dep(C.admin, { pointId: central.id, name: "ZZ-TEST-K2", icon: "📦" });
+    ok(k1.data?.saveDepartment?.id && k2.data?.saveDepartment?.id, "direction : deux départements créés dans la Cuisine Centrale", k1.error ?? k2.error);
+    const K1 = k1.data?.saveDepartment?.id, K2 = k2.data?.saveDepartment?.id;
+    ok(denied(await dep(C.mgrA, { pointId: central.id, name: "ZZ-TEST-K3", icon: "x" })) && denied(await dep(C.kitchen, { pointId: central.id, name: "ZZ-TEST-K3", icon: "x" })), "manager et cuisine ne créent pas de département");
+    const art = (name, kd) => gql(C.admin, `mutation($input: ArticleInput!) { saveArticle(input: $input) { id kitchenDepartmentId } }`, { input: { kind: "PRODUIT", category: "ZZ-TEST-KC", name, unit: "kg", sizes: [], icon: "🧪", kitchenDepartmentId: kd } });
+    const aA = await art("ZZ-TEST-KA", K1), aB = await art("ZZ-TEST-KB", K2);
+    ok(aA.data?.saveArticle?.kitchenDepartmentId === K1 && aB.data?.saveArticle?.kitchenDepartmentId === K2, "un article est confié à un département de la cuisine", aA.error ?? aB.error);
+    ok((await art("ZZ-TEST-KX", deptA.id)).error != null, "un département de point de vente n'est pas accepté comme département de cuisine");
+    const link = (d, a) => gql(C.admin, `mutation($d: Int!, $a: Int!) { setDepartmentArticle(departmentId: $d, articleId: $a, enabled: true) }`, { d, a });
+    ok((await link(K1, aA.data?.saveArticle?.id)).error != null, "un département de cuisine ne reçoit pas de liste d'articles à commander");
+    await link(deptA.id, aA.data.saveArticle.id); await link(deptB.id, aB.data.saveArticle.id);
+    // une commande par restaurant, chacune avec une seule ligne : l'une pour K1, l'autre pour K2
+    const order = async (cookie, dept, articleId) => {
+      const cat = (await gql(cookie, `query($d: Int) { catalog(kind: "PRODUIT", departmentId: $d) { id } }`, { d: dept })).data?.catalog ?? [];
+      return gql(cookie, `mutation($i: [OrderItemInput!]!, $x: [Int!], $d: Int) { createOrder(input: { kind: "PRODUIT", departmentId: $d, items: $i, declinedArticleIds: $x }) { id status items { name kitchenDepartmentId kitchenDepartmentName } } }`, { i: [{ articleId, qty: 2 }], x: cat.filter((c) => c.id !== articleId).map((c) => c.id), d: dept });
+    };
+    const oA = await order(C.mgrA, deptA.id, aA.data.saveArticle.id), oB = await order(C.mgrB, deptB.id, aB.data.saveArticle.id);
+    ok(oA.data?.createOrder?.status === "VALIDEE" && oB.data?.createOrder?.status === "VALIDEE", "commandes de test passées et validées", oA.error ?? oB.error);
+    ok((await order(C.mgrA, K1, aA.data.saveArticle.id)).error != null, "impossible de commander au nom d'un département de la cuisine");
+    const idA = oA.data?.createOrder?.id, idB = oB.data?.createOrder?.id;
+    const seen = async (cookie, extra = "") => (await gql(cookie, `{ orders(filter: { limit: 300${extra} }) { id items { name kitchenDepartmentName } } production { name kitchenDepartmentId } }`)).data;
+    const chef = await seen(C.kitchen);
+    ok(chef?.orders.some((o) => o.id === idA) && chef.orders.some((o) => o.id === idB), "le chef (sans département) voit les deux commandes");
+    ok(chef?.orders.find((o) => o.id === idA)?.items[0]?.kitchenDepartmentName === "ZZ-TEST-K1", "chaque ligne indique son département de cuisine");
+    const only = await seen(C.kitchen, `, kitchenDepartmentId: ${K2}`);
+    ok(only?.orders.some((o) => o.id === idB) && !only.orders.some((o) => o.id === idA), "filtre par département de cuisine");
+    // la cuisine de test rejoint K1 : elle ne voit plus que ce qui concerne K1
+    const move = (dept) => gql(C.admin, `mutation($input: UserInput!) { saveUser(input: $input) { id departmentId } }`, { input: { id: ids.kitchen, fullName: "Test KITCHEN", username: "test.kitchen", role: "KITCHEN", departmentId: dept } });
+    ok((await move(deptA.id)).error != null, "un compte cuisine ne peut pas rejoindre un département de point de vente");
+    ok((await move(K1)).data?.saveUser?.departmentId === K1, "un compte cuisine rejoint un département de la cuisine");
+    const member = (await login("test.kitchen")).cookie;
+    const m = await seen(member);
+    ok(m?.orders.some((o) => o.id === idA) && !m.orders.some((o) => o.id === idB), "membre de K1 : seulement les commandes qui ont une ligne pour K1");
+    ok((await gql(member, `query($id: Int!) { order(id: $id) { id } }`, { id: idB })).data?.order == null, "membre de K1 : la commande de K2 est introuvable par son numéro");
+    ok(m?.production.length > 0 && m.production.every((l) => l.kitchenDepartmentId === K1), "membre de K1 : production limitée à son département");
+    ok(chef?.production.some((l) => l.name === "ZZ-TEST-KA") && chef.production.some((l) => l.name === "ZZ-TEST-KB"), "chef : production de toute la cuisine");
+    // répartition par catégorie
+    const cat = (cookie, d) => gql(cookie, `mutation($d: Int) { setCategoryKitchen(kind: "PRODUIT", category: "ZZ-TEST-KC", departmentId: $d) }`, { d });
+    ok(denied(await cat(C.mgrA, K2)) && denied(await cat(member, K2)), "répartition des catégories réservée à la direction");
+    ok((await cat(C.admin, deptA.id)).error != null, "catégorie refusée pour un département de point de vente");
+    ok((await cat(C.admin, K2)).data?.setCategoryKitchen === 2, "toute une catégorie confiée à un département");
+    const after = await seen(member);
+    ok(!after?.orders.some((o) => o.id === idA) && after?.production.length === 0, "après changement, K1 ne voit plus ces lignes");
+    const cats = await gql(C.admin, `{ kitchenCategories { kind category articles kitchenDepartmentId mixed } }`);
+    ok(cats.data?.kitchenCategories.find((c) => c.category === "ZZ-TEST-KC")?.kitchenDepartmentId === K2, "la direction voit qui prépare chaque catégorie");
+    const st = await gql(C.mgrA, `{ todayStatus { departmentId } }`);
+    ok(st.data?.todayStatus.every((d) => d.departmentId !== K1 && d.departmentId !== K2), "les départements de cuisine ne sont pas attendus pour la commande du jour");
+    await move(null); // retour à « toute la cuisine » pour la suite des tests
+    C.kitchen = (await login("test.kitchen")).cookie;
   }
 
   // ───────────────────────── stock de la Cuisine Centrale ─────────────────────────

@@ -134,6 +134,11 @@ function orderScope(u: SessionUser, params: unknown[]): string {
     case "ADMIN":
       return "TRUE";
     case "KITCHEN":
+      // un membre d'un département de la cuisine ne voit que les commandes qui ont une ligne pour lui
+      if (u.departmentId != null) {
+        params.push(u.departmentId);
+        return `o.status IN ('VALIDEE','ACCEPTEE','EN_LIVRAISON','RECUE') AND EXISTS (SELECT 1 FROM order_items ki JOIN articles ka ON ka.id = ki.article_id WHERE ki.order_id = o.id AND ka.kitchen_department_id = $${params.length})`;
+      }
       return "o.status IN ('VALIDEE','ACCEPTEE','EN_LIVRAISON','RECUE')";
     case "MANAGER":
       params.push(u.pointId);
@@ -149,8 +154,9 @@ async function fetchOrders(where: string, params: unknown[], tail = "", db: Pick
   if (!orders.length) return orders;
   const items = await db.q<Row>(
     `SELECT i.id, i.order_id AS "orderId", i.article_id AS "articleId", a.name, a.icon, a.unit, a.category,
-            i.size, i.qty_requested AS "qtyRequested", i.qty_validated AS "qtyValidated", i.qty_received AS "qtyReceived"
-     FROM order_items i JOIN articles a ON a.id = i.article_id
+            i.size, i.qty_requested AS "qtyRequested", i.qty_validated AS "qtyValidated", i.qty_received AS "qtyReceived",
+            a.kitchen_department_id AS "kitchenDepartmentId", kd.name AS "kitchenDepartmentName", kd.icon AS "kitchenDepartmentIcon"
+     FROM order_items i JOIN articles a ON a.id = i.article_id LEFT JOIN departments kd ON kd.id = a.kitchen_department_id
      WHERE i.order_id = ANY($1::int[]) ORDER BY a.category, a.name, i.size`,
     [orders.map((o) => o.id)],
   );
@@ -291,7 +297,7 @@ const DEPT_SELECT = `
 const POINT_SELECT = `
   SELECT id, name, kind, address, to_char(order_deadline, 'HH24:MI') AS "orderDeadline", active FROM points`;
 const ARTICLE_SELECT = `
-  SELECT a.id, a.kind, a.category, a.name, a.unit, a.sizes, a.icon, a.active,
+  SELECT a.id, a.kind, a.category, a.name, a.unit, a.sizes, a.icon, a.active, a.kitchen_department_id AS "kitchenDepartmentId",
          coalesce((SELECT array_agg(da.department_id) FROM department_articles da WHERE da.article_id = a.id), '{}') AS "departmentIds"
   FROM articles a`;
 
@@ -376,6 +382,7 @@ export const resolvers = {
       if (f.statuses?.length) add("o.status = ANY(?::text[])", f.statuses);
       if (f.pointId) add("o.point_id = ?", f.pointId);
       if (f.departmentId) add("o.department_id = ?", f.departmentId);
+      if (f.kitchenDepartmentId) add("EXISTS (SELECT 1 FROM order_items fi JOIN articles fa ON fa.id = fi.article_id WHERE fi.order_id = o.id AND fa.kitchen_department_id = ?)", f.kitchenDepartmentId);
       if (f.kind) add("o.kind = ?", f.kind);
       if (f.days) add("o.created_at > now() - make_interval(days => ?)", Math.min(Math.max(f.days, 1), 365));
       if (f.today) add("(o.created_at AT TIME ZONE ?)::date = (now() AT TIME ZONE ?)::date", TZ);
@@ -532,17 +539,23 @@ export const resolvers = {
     },
 
     production: async (_: unknown, __: unknown, ctx: Ctx) => {
-      need(ctx, "KITCHEN", "ADMIN");
+      const u = need(ctx, "KITCHEN", "ADMIN");
+      // un membre d'un département de la cuisine ne voit que ce que son département prépare
+      const mine = u.role === "KITCHEN" ? u.departmentId : null;
       const rows = await q<Row>(
         `SELECT a.id, a.kind, a.category, a.name, a.icon, a.unit, i.size, p.name AS "pointName",
+                a.kitchen_department_id AS "kitchenDepartmentId", kd.name AS "kitchenDepartmentName", kd.icon AS "kitchenDepartmentIcon",
                 sum(coalesce(i.qty_validated, i.qty_requested)) AS qty, count(DISTINCT o.id)::int AS orders
          FROM order_items i
          JOIN orders o ON o.id = i.order_id
          JOIN articles a ON a.id = i.article_id
          JOIN points p ON p.id = o.point_id
+         LEFT JOIN departments kd ON kd.id = a.kitchen_department_id
          WHERE o.status IN ('VALIDEE','ACCEPTEE') AND coalesce(i.qty_validated, i.qty_requested) > 0
-         GROUP BY a.id, i.size, p.name
-         ORDER BY a.kind, a.category, a.name, i.size, p.name`,
+           AND ($1::int IS NULL OR a.kitchen_department_id = $1)
+         GROUP BY a.id, i.size, p.name, kd.name, kd.icon
+         ORDER BY kd.name NULLS LAST, a.kind, a.category, a.name, i.size, p.name`,
+        [mine],
       );
       const lines = new Map<string, Row>();
       for (const r of rows) {
@@ -550,7 +563,7 @@ export const resolvers = {
         const l =
           lines.get(key) ??
           lines
-            .set(key, { key, kind: r.kind, category: r.category, name: r.name, icon: r.icon, unit: r.unit, size: r.size, total: 0, orders: 0, byPoint: [] })
+            .set(key, { key, kind: r.kind, category: r.category, name: r.name, icon: r.icon, unit: r.unit, size: r.size, total: 0, orders: 0, byPoint: [], kitchenDepartmentId: r.kitchenDepartmentId, kitchenDepartmentName: r.kitchenDepartmentName, kitchenDepartmentIcon: r.kitchenDepartmentIcon })
             .get(key)!;
         l.total = Math.round((l.total + r.qty) * 100) / 100;
         l.orders += r.orders;
@@ -684,6 +697,15 @@ export const resolvers = {
       return { online: !!s?.online, session: s?.value?.session ?? null, checkedAt: s?.updated_at ?? null };
     },
 
+    kitchenCategories: async (_: unknown, __: unknown, ctx: Ctx) => {
+      need(ctx, "ADMIN");
+      return q(
+        `SELECT kind, category, count(*)::int AS articles, count(DISTINCT coalesce(kitchen_department_id, 0)) > 1 AS mixed,
+                CASE WHEN count(DISTINCT coalesce(kitchen_department_id, 0)) = 1 THEN max(kitchen_department_id) END AS "kitchenDepartmentId"
+         FROM articles WHERE active GROUP BY kind, category ORDER BY kind, category`,
+      );
+    },
+
     events: async (_: unknown, a: { limit?: number; pointId?: number; dates?: string[] }, ctx: Ctx) => {
       const u = need(ctx, "ADMIN", "MANAGER");
       const limit = Math.min(Math.max(a.limit ?? 50, 1), 300);
@@ -776,6 +798,22 @@ export const resolvers = {
       return true;
     },
 
+    setCategoryKitchen: async (_: unknown, a: { kind: string; category: string; departmentId?: number | null }, ctx: Ctx) => {
+      const u = need(ctx, "ADMIN");
+      const category = cleanText(a.category, 40, "La catégorie")!;
+      return tx(async (t) => {
+        let name = "aucun département";
+        if (a.departmentId != null) {
+          const d = await t.q1<Row>(`SELECT d.name FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1 AND p.kind = 'CENTRALE'`, [a.departmentId]);
+          if (!d) throw fail("Choisissez un département de la Cuisine Centrale.");
+          name = d.name;
+        }
+        const rows = await t.q(`UPDATE articles SET kitchen_department_id = $3 WHERE kind = $1 AND category = $2 RETURNING id`, [a.kind, category, a.departmentId ?? null]);
+        if (rows.length) await logEvent(t, { actorId: u.id, action: "CATALOG", message: `Cuisine Centrale : catégorie « ${category} » confiée à ${name} (${rows.length} article${rows.length > 1 ? "s" : ""})` });
+        return rows.length;
+      });
+    },
+
     seeComplaints: async (_: unknown, __: unknown, ctx: Ctx) => {
       const u = need(ctx);
       const rows = await q(`UPDATE complaints SET seen_at = now() WHERE author_id = $1 AND status <> 'EN_ATTENTE' AND seen_at IS NULL RETURNING id`, [u.id]);
@@ -805,7 +843,7 @@ export const resolvers = {
       return tx(async (t) => {
         const dept = await t.q1<Row>(
           `SELECT d.id, d.name, d.point_id, p.kind, ((now() AT TIME ZONE $2)::time > p.order_deadline) AS late
-           FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1 AND d.active AND p.active`,
+           FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1 AND d.active AND p.active AND p.kind = 'VENTE'`,
           [deptId, TZ],
         );
         if (!dept || dept.kind !== "VENTE") throw fail("Département introuvable.");
@@ -1262,7 +1300,8 @@ export const resolvers = {
               const c = await t.q1<Row>(`SELECT id FROM points WHERE kind = 'CENTRALE' AND active ORDER BY id LIMIT 1`);
               if (!c) throw fail("Aucune cuisine centrale configurée.");
               pointId = c.id;
-              departmentId = null;
+              // département de la cuisine facultatif : sans département, la personne voit toute la cuisine
+              if (departmentId != null && !(await t.q1(`SELECT 1 FROM departments WHERE id = $1 AND point_id = $2`, [departmentId, c.id]))) throw fail("Choisissez un département de la Cuisine Centrale.");
             } else {
               const p = await t.q1<Row>(`SELECT kind FROM points WHERE id = $1`, [pointId]);
               if (!p || p.kind !== "VENTE") throw fail("Choisissez un point de vente.");
@@ -1388,6 +1427,9 @@ export const resolvers = {
       const sizes = [...new Set((input.sizes as string[]).map((s) => String(s).trim()).filter(Boolean))].slice(0, 30);
       if (sizes.some((s) => s.length > 12)) throw fail("Taille trop longue (12 caractères max).");
       if (input.kind === "VETEMENT" && !sizes.length) throw fail("Un vêtement doit avoir au moins une taille (ex. « Unique »).");
+      const setKitchen = "kitchenDepartmentId" in input;
+      const kitchenId: number | null = input.kitchenDepartmentId ?? null;
+      if (kitchenId != null && !(await q1(`SELECT 1 FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1 AND p.kind = 'CENTRALE'`, [kitchenId]))) throw fail("Choisissez un département de la Cuisine Centrale.");
       return friendly(
         () =>
           tx(async (t) => {
@@ -1398,7 +1440,10 @@ export const resolvers = {
               if (!r.length) throw fail("Article introuvable.", "NOT_FOUND");
             } else {
               id = (await t.q1<Row>(`INSERT INTO articles (kind, category, name, unit, sizes, icon, active) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, vals))!.id;
+              // un nouvel article rejoint le département qui prépare déjà sa catégorie
+              if (!setKitchen) await t.q(`UPDATE articles SET kitchen_department_id = (SELECT kitchen_department_id FROM articles WHERE kind = $2 AND category = $3 AND id <> $1 AND kitchen_department_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC LIMIT 1) WHERE id = $1`, [id, input.kind, category]);
             }
+            if (setKitchen) await t.q(`UPDATE articles SET kitchen_department_id = $2 WHERE id = $1`, [id, kitchenId]);
             await logEvent(t, { actorId: u.id, action: "CATALOG", message: `Catalogue : « ${name} » ${input.id ? "modifié" : "ajouté"}${input.active === false ? " (désactivé)" : ""}` });
             return t.q1(`${ARTICLE_SELECT} WHERE a.id = $1`, [id]);
           }),
@@ -1410,7 +1455,7 @@ export const resolvers = {
       const u = need(ctx, "ADMIN", "MANAGER");
       const maxQty = a.maxQty == null ? null : cleanQty(a.maxQty);
       return tx(async (t) => {
-        const d = await t.q1<Row>(`SELECT d.name, d.point_id, p.name AS point FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1`, [a.departmentId]);
+        const d = await t.q1<Row>(`SELECT d.name, d.point_id, p.name AS point FROM departments d JOIN points p ON p.id = d.point_id WHERE d.id = $1 AND p.kind = 'VENTE'`, [a.departmentId]);
         if (!d) throw fail("Département introuvable.", "NOT_FOUND");
         if (u.role === "MANAGER" && d.point_id !== u.pointId) throw fail("Accès refusé.", "FORBIDDEN");
         const art = await t.q1<Row>(`SELECT name FROM articles WHERE id = $1`, [a.articleId]);
@@ -1471,7 +1516,7 @@ export const resolvers = {
         () =>
           tx(async (t) => {
             const p = await t.q1<Row>(`SELECT name, kind FROM points WHERE id = $1`, [input.pointId]);
-            if (!p || p.kind !== "VENTE") throw fail("Les départements appartiennent à un point de vente.");
+            if (!p) throw fail("Point introuvable.", "NOT_FOUND");
             let id: number = input.id;
             if (id) {
               const r = await t.q(`UPDATE departments SET name = $2, icon = $3, active = coalesce($4, active) WHERE id = $1 AND point_id = $5 RETURNING id`, [id, name, icon, input.active ?? null, input.pointId]);

@@ -61,6 +61,8 @@ export const typeDefs = /* GraphQL */ `
     icon: String!
     active: Boolean!
     departmentIds: [Int!]!
+    "Département de la Cuisine Centrale qui prépare cet article."
+    kitchenDepartmentId: Int
   }
 
   "Article tel que le voit un département au moment de commander."
@@ -88,6 +90,9 @@ export const typeDefs = /* GraphQL */ `
     qtyRequested: Float!
     qtyValidated: Float
     qtyReceived: Float
+    kitchenDepartmentId: Int
+    kitchenDepartmentName: String
+    kitchenDepartmentIcon: String
   }
 
   type Order {
@@ -234,10 +239,24 @@ export const typeDefs = /* GraphQL */ `
     total: Float!
     orders: Int!
     byPoint: [PointQty!]!
+    kitchenDepartmentId: Int
+    kitchenDepartmentName: String
+    kitchenDepartmentIcon: String
+  }
+
+  "Une catégorie du catalogue et le département de cuisine qui la prépare (null si ses articles sont partagés ou non répartis)."
+  type KitchenCategory {
+    kind: String!
+    category: String!
+    articles: Int!
+    kitchenDepartmentId: Int
+    mixed: Boolean!
   }
 
   input OrderFilter {
     statuses: [String!]
+    "Commandes ayant au moins une ligne pour ce département de la Cuisine Centrale."
+    kitchenDepartmentId: Int
     pointId: Int
     departmentId: Int
     kind: String
@@ -303,6 +322,7 @@ export const typeDefs = /* GraphQL */ `
     sizes: [String!]!
     icon: String!
     active: Boolean
+    kitchenDepartmentId: Int
   }
 
   input PointInput {
@@ -462,6 +482,7 @@ export const typeDefs = /* GraphQL */ `
     complaints(limit: Int): [Complaint!]!
     complaintCounts: ComplaintCounts!
     whatsappStatus: WhatsAppStatus!
+    kitchenCategories: [KitchenCategory!]!
     points: [Point!]!
     users: [User!]!
     articles: [Article!]!
@@ -490,6 +511,8 @@ export const typeDefs = /* GraphQL */ `
     cancelComplaint(id: Int!): Boolean!
     "Marque comme lues les réponses reçues."
     seeComplaints: Int!
+    "Direction : confie tous les articles d'une catégorie à un département de la Cuisine Centrale (null = non réparti)."
+    setCategoryKitchen(kind: String!, category: String!, departmentId: Int): Int!
     "Direction : met un message d'essai WhatsApp en file pour cette personne."
     testWhatsApp(userId: Int!, voice: Boolean): Boolean!
     createOrder(input: CreateOrderInput!): Order!

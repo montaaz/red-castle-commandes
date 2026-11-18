@@ -345,6 +345,17 @@ function Equipe() {
                 )}
               </div>
             )}
+            {admin && form.role === "KITCHEN" && (() => {
+              const kd = (data?.points ?? []).filter((p) => p.kind === "CENTRALE").flatMap((p) => p.departments).filter((d) => d.active);
+              return kd.length ? (
+                <div>
+                  <label className="label" htmlFor="kd">Département de la cuisine</label>
+                  <Select id="kd" value={form.departmentId ?? 0} onChange={(v) => setForm({ ...form, departmentId: v || null })}
+                    options={[{ value: 0, label: "Toute la cuisine (chef)", icon: "👨‍🍳" }, ...kd.map((d) => ({ value: d.id, label: d.name, icon: d.icon }))]} />
+                  <p className="mt-1.5 text-xs text-mute">Avec un département, la personne ne voit que les commandes et la production qui le concernent.</p>
+                </div>
+              ) : null;
+            })()}
             {form.role === "EMPLOYEE" && (
               <div>
                 <label className="label" htmlFor="dp">Département</label>
