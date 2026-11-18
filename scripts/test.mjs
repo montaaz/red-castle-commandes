@@ -443,6 +443,8 @@ try {
     const chef = await seen(C.kitchen);
     ok(chef?.orders.some((o) => o.id === idA) && chef.orders.some((o) => o.id === idB), "le chef (sans département) voit les deux commandes");
     ok(chef?.orders.find((o) => o.id === idA)?.items[0]?.kitchenDepartmentName === "ZZ-TEST-K1", "chaque ligne indique son département de cuisine");
+    const kp = await gql(C.kitchen, `{ points { kind departments { id } } }`);
+    ok(kp.data?.points.find((p) => p.kind === "CENTRALE")?.departments.some((d) => d.id === K1), "la cuisine voit les départements de son propre point (pour son filtre)");
     const only = await seen(C.kitchen, `, kitchenDepartmentId: ${K2}`);
     ok(only?.orders.some((o) => o.id === idB) && !only.orders.some((o) => o.id === idA), "filtre par département de cuisine");
     // la cuisine de test rejoint K1 : elle ne voit plus que ce qui concerne K1

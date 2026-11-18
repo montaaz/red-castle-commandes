@@ -334,7 +334,8 @@ export const resolvers = {
     points: async (_: unknown, __: unknown, ctx: Ctx) => {
       const u = need(ctx);
       if (u.role === "ADMIN") return q(`${POINT_SELECT} ORDER BY kind DESC, name`);
-      if (u.role === "KITCHEN") return q(`${POINT_SELECT} WHERE kind = 'VENTE' AND active ORDER BY name`);
+      // la cuisine voit les points de vente, et son propre point (pour ses départements)
+      if (u.role === "KITCHEN") return q(`${POINT_SELECT} WHERE (kind = 'VENTE' OR id = $1) AND active ORDER BY kind DESC, name`, [u.pointId]);
       return q(`${POINT_SELECT} WHERE id = $1`, [u.pointId]);
     },
 
